@@ -17,6 +17,7 @@ public sealed class MeetingRooms : ViewModelBase
     private readonly Func<MainViewModel> _createRoom;
     private readonly int _maxRooms;
     private readonly int _maxScheduledRooms;
+    private readonly Dictionary<string, MainViewModel> _runningJobRooms = new();
     private MainViewModel _current;
     private bool _syncing;
 
@@ -95,14 +96,27 @@ public sealed class MeetingRooms : ViewModelBase
     /// <param name="clock">いまの時刻を返す関数(試験で差し替える)</param>
     /// <returns>履歴に残す1行</returns>
     public async Task<ScheduleRunRecord> RunScheduledAsync(ScheduledJob job, DateTime scheduledAt, bool manual,
-        Func<DateTime> clock)
+        Func<DateTime> clock) =>
+        (await RunScheduledWithReplyAsync(job, scheduledAt, manual, clock)).Record;
+
+    /// <summary>
+    /// 予約1件を、新しい部屋で実行して、結果レコードと最後のAI返答を返す。部屋を開けないときは「見送り」にする。
+    /// </summary>
+    /// <param name="job">実行する予約</param>
+    /// <param name="scheduledAt">予定の時刻(手動ならいまの時刻)</param>
+    /// <param name="manual">手動の「今すぐ実行」ならtrue</param>
+    /// <param name="clock">いまの時刻を返す関数(試験で差し替える)</param>
+    /// <returns>履歴レコードと最後のAI返答本文</returns>
+    public async Task<(ScheduleRunRecord Record, string? LastReply)> RunScheduledWithReplyAsync(
+        ScheduledJob job, DateTime scheduledAt, bool manual, Func<DateTime> clock)
     {
         var started = clock();
         var room = OpenScheduledRoom($"自動 {job.Name} {scheduledAt:HHmm}");
         if (room is null)
-            return new ScheduleRunRecord(job.Id, job.Name, scheduledAt, started, clock(), ScheduleRunRecord.Skipped,
-                $"自動実行の会議室が上限({_maxScheduledRooms}部屋)で、閉じてよい完了済みの部屋もないため、見送りました。", manual, "");
+            return (new ScheduleRunRecord(job.Id, job.Name, scheduledAt, started, clock(), ScheduleRunRecord.Skipped,
+                $"自動実行の会議室が上限({_maxScheduledRooms}部屋)で、閉じてよい完了済みの部屋もないため、見送りました。", manual, ""), null);
         ScheduleOutcome outcome;
+        lock (_runningJobRooms) _runningJobRooms[job.Id] = room;
         try
         {
             outcome = await room.RunScheduledAsync(job);
@@ -111,8 +125,37 @@ public sealed class MeetingRooms : ViewModelBase
         {
             outcome = new ScheduleOutcome(false, ex.Message);
         }
-        return new ScheduleRunRecord(job.Id, job.Name, scheduledAt, started, clock(),
+        finally
+        {
+            lock (_runningJobRooms) _runningJobRooms.Remove(job.Id);
+        }
+        var record = new ScheduleRunRecord(job.Id, job.Name, scheduledAt, started, clock(),
             outcome.Ok ? ScheduleRunRecord.Ok : ScheduleRunRecord.Error, outcome.Note, manual, room.LogPath);
+        return (record, outcome.LastReply);
+    }
+
+    /// <summary>指定したログパスの会議室が開いていれば、その部屋を選択して切り替える。</summary>
+    /// <param name="logPath">会議室のログファイルパス</param>
+    /// <returns>該当する部屋を見つけて切り替えたらtrue</returns>
+    public bool SelectByLogPath(string? logPath)
+    {
+        if (string.IsNullOrWhiteSpace(logPath)) return false;
+        var room = Items.FirstOrDefault(r => string.Equals(r.LogPath, logPath, StringComparison.OrdinalIgnoreCase));
+        if (room is null) return false;
+        Select(room);
+        return true;
+    }
+
+    /// <summary>指定した予約を実行中の会議室があれば、そのAI応答を即座に中断する。</summary>
+    /// <param name="jobId">中断する予約の識別名</param>
+    /// <returns>実行中の部屋を中断できたらtrue</returns>
+    public bool CancelRunningJob(string jobId)
+    {
+        MainViewModel? room;
+        lock (_runningJobRooms) _runningJobRooms.TryGetValue(jobId, out room);
+        if (room is null) return false;
+        room.CancelPending();
+        return true;
     }
 
     /// <summary>その部屋へ移る。</summary>

@@ -159,7 +159,8 @@ public class ScheduleRunnerTests
         Assert.Equal(file.Jobs.Count, file.Jobs.Select(j => j.Id).Distinct().Count()); // 識別名の重複なし
         foreach (var job in file.Jobs)
         {
-            Assert.True(CronExpression.TryParse(job.Cron, out _, out var error), $"{job.Id}: {error}");
+            if (!string.IsNullOrWhiteSpace(job.Cron))
+                Assert.True(CronExpression.TryParse(job.Cron, out _, out var error), $"{job.Id}: {error}");
             Assert.Contains(job.Agent, new[] { Participants.ClaudeId, Participants.GeminiId, Participants.ChappyId });
             Assert.Contains(job.Level, new[] { PermissionLevelOption.ReadId, PermissionLevelOption.PartialId, PermissionLevelOption.FullId });
             Assert.False(string.IsNullOrWhiteSpace(job.Prompt));
@@ -307,5 +308,98 @@ public class ScheduleRunnerTests
 
         Assert.Equal("", runner.CronError("unknown"));
         Assert.Null(runner.NextRun(unknown, DateTime.Parse("2026-11-05 00:00:00")));
+    }
+
+    [Fact]
+    public void 連鎖実行_空cronはエラーにならず_完了の数分後に次がセットされて動く()
+    {
+        var step1 = Job("step1", "0 0 * * *") with { Group = "動画制作", NextJobId = "step2", DelayMinutes = 3 };
+        var step2 = Job("step2", "") with { Group = "動画制作" };
+        var runner = Runner("2026-11-05 00:00:00", 5, step1, step2);
+
+        Assert.Equal("", runner.CronError("step2"));
+        Assert.Null(runner.NextRun(step2, DateTime.Parse("2026-11-05 00:00:00")));
+
+        // 00:01:00 に step1 が完了 -> 00:04:00 に step2 がセットされる
+        runner.CompleteJob(step1, ok: true, DateTime.Parse("2026-11-05 00:01:00"));
+        Assert.Equal(DateTime.Parse("2026-11-05 00:04:00"), runner.GetPendingRun("step2"));
+        Assert.Equal(DateTime.Parse("2026-11-05 00:04:00"), runner.NextRun(step2, DateTime.Parse("2026-11-05 00:01:00")));
+
+        // 00:03:59 ではまだ来ない、00:04:00 で発火する
+        Assert.Empty(runner.Check(DateTime.Parse("2026-11-05 00:03:59")).Due);
+        var tick = runner.Check(DateTime.Parse("2026-11-05 00:04:00"));
+        Assert.Single(tick.Due);
+        Assert.Equal("step2", tick.Due[0].Job.Id);
+        Assert.Null(runner.GetPendingRun("step2"));
+    }
+
+    [Fact]
+    public void HITL確認待ち_RequireApprovalがtrueなら止まり_承認後に数分後へセットされる()
+    {
+        var step1 = Job("step1", "0 0 * * *") with { Group = "動画制作", NextJobId = "step2", DelayMinutes = 2, RequireApproval = true };
+        var step2 = Job("step2", "") with { Group = "動画制作" };
+        var runner = Runner("2026-11-05 00:00:00", 5, step1, step2);
+
+        runner.CompleteJob(step1, ok: true, DateTime.Parse("2026-11-05 00:05:00"));
+        Assert.True(runner.IsWaitingApproval("step1"));
+        Assert.Null(runner.GetPendingRun("step2"));
+
+        // 00:10:00 に承認すると、00:12:00 に step2 がセットされる
+        Assert.True(runner.ApproveAndContinue("step1", DateTime.Parse("2026-11-05 00:10:00")));
+        Assert.False(runner.IsWaitingApproval("step1"));
+        Assert.Equal(DateTime.Parse("2026-11-05 00:12:00"), runner.GetPendingRun("step2"));
+    }
+
+    [Fact]
+    public void 連鎖実行_失敗時は次をセットしない()
+    {
+        var step1 = Job("step1", "0 0 * * *") with { NextJobId = "step2", DelayMinutes = 3 };
+        var step2 = Job("step2", "");
+        var runner = Runner("2026-11-05 00:00:00", 5, step1, step2);
+
+        runner.CompleteJob(step1, ok: false, DateTime.Parse("2026-11-05 00:01:00"));
+        Assert.Null(runner.GetPendingRun("step2"));
+        Assert.False(runner.IsWaitingApproval("step1"));
+    }
+
+    [Fact]
+    public void GetScheduledTimesForDay_1日の予定時刻と連鎖予定を昇順で返す()
+    {
+        var j1 = Job("j1", "0 0,6 * * *");
+        var j2 = Job("j2", "") with { NextJobId = null };
+        var runner = Runner("2026-11-05 00:00:00", 5, j1, j2);
+        runner.ScheduleNext("j2", DateTime.Parse("2026-11-05 03:15:00"));
+
+        var day = DateTime.Parse("2026-11-05");
+        Assert.Equal(new[] { DateTime.Parse("2026-11-05 00:00:00"), DateTime.Parse("2026-11-05 06:00:00") },
+            runner.GetScheduledTimesForDay(j1, day));
+        Assert.Equal(new[] { DateTime.Parse("2026-11-05 03:15:00") },
+            runner.GetScheduledTimesForDay(j2, day));
+    }
+
+    [Fact]
+    public void グループ所属タスクは個別cronもグループcronも無視し_cronでは自動起動しない()
+    {
+        var j1 = Job("j1", "0 1 * * *") with { Group = "動画制作", NextJobId = "j2" };
+        var j2 = Job("j2", "0 2 * * *") with { Group = "動画制作" };
+        var groups = new[] { new ScheduleGroupConfig("動画制作", "0 5 * * *", "j1", true) };
+        var runner = new ScheduleRunner(DateTime.Parse("2026-11-05 00:00:00"), 5);
+        runner.SetJobs(new[] { j1, j2 }, 5, groups);
+
+        // 個別の 01:00, 02:00 でもグループの 05:00 でも自動起動しない
+        Assert.Empty(runner.Check(DateTime.Parse("2026-11-05 01:00:00")).Due);
+        Assert.Empty(runner.Check(DateTime.Parse("2026-11-05 02:00:00")).Due);
+        Assert.Empty(runner.Check(DateTime.Parse("2026-11-05 05:00:00")).Due);
+    }
+
+    [Fact]
+    public void HasCycleWithoutApproval_HITLなしの輪は検出し_HITLありの輪は許可する()
+    {
+        var aNoHitl = Job("a", "") with { NextJobId = "b", RequireApproval = false };
+        var bNoHitl = Job("b", "") with { NextJobId = "a", RequireApproval = false };
+        Assert.True(ScheduleRunner.HasCycleWithoutApproval(new[] { aNoHitl, bNoHitl }));
+
+        var bWithHitl = bNoHitl with { RequireApproval = true };
+        Assert.False(ScheduleRunner.HasCycleWithoutApproval(new[] { aNoHitl, bWithHitl }));
     }
 }

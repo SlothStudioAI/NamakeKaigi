@@ -75,10 +75,10 @@
             <Button Grid.Row="4" Grid.Column="1" Content="✏️ 名前変更…" Click="OnOpenAppearance"
                     Style="{StaticResource SidebarLinkButton}" HorizontalAlignment="Left" VerticalAlignment="Center"
                     Margin="0,6" FontSize="12"
-                    ToolTip="あなた・Claude・Gemini の表示名を設定します"/>
+                    ToolTip="あなた・Claude・Gemini・ChatGPT の表示名を設定します"/>
 
-            <TextBlock Grid.Row="5" Text="場所" VerticalAlignment="Center" Margin="0,6"/>
-            <Button Grid.Row="5" Grid.Column="1" Content="📁 場所…" Click="OnOpenLocations"
+            <TextBlock Grid.Row="5" Text="保存先・CLI" VerticalAlignment="Center" Margin="0,6"/>
+            <Button Grid.Row="5" Grid.Column="1" Content="📁 保存先・CLIの場所…" Click="OnOpenLocations"
                     Style="{StaticResource SidebarLinkButton}" HorizontalAlignment="Left" VerticalAlignment="Center"
                     Margin="0,6" FontSize="12"
                     ToolTip="作業フォルダ・会議ログの保存先・予約ファイル・各AIのCLIの場所を設定します(次の起動から効きます)"/>
@@ -110,15 +110,17 @@
             </StackPanel>
 
             <TextBlock Grid.Row="7" Text="初期メンバー" VerticalAlignment="Center" Margin="0,6"/>
-            <StackPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal" Margin="0,6"
-                        ToolTip="起動時や新しい会議で、左の欄に最初から並べるメンバーを選びます(最低1人。外したメンバーも「＋ メンバー追加」から呼べます)">
+            <WrapPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal" Margin="0,6"
+                       ToolTip="起動時や新しい会議で、左の欄に最初から並べるメンバーを選びます(最低1人。外したメンバーも「＋ メンバー追加」から呼べます)">
                 <CheckBox Content="Claude" IsChecked="{Binding DefaultClaude}" IsEnabled="{Binding DefaultClaudeInstalled}"
-                          Foreground="{DynamicResource SidebarTextBrush}" Margin="0,0,12,0" FontSize="12"/>
+                          Foreground="{DynamicResource SidebarTextBrush}" Margin="0,2,12,2" FontSize="12"/>
                 <CheckBox Content="Gemini" IsChecked="{Binding DefaultGemini}" IsEnabled="{Binding DefaultGeminiInstalled}"
-                          Foreground="{DynamicResource SidebarTextBrush}" Margin="0,0,12,0" FontSize="12"/>
+                          Foreground="{DynamicResource SidebarTextBrush}" Margin="0,2,12,2" FontSize="12"/>
                 <CheckBox Content="ChatGPT" IsChecked="{Binding DefaultChappy}" IsEnabled="{Binding DefaultChappyInstalled}"
-                          Foreground="{DynamicResource SidebarTextBrush}" FontSize="12"/>
-            </StackPanel>
+                          Foreground="{DynamicResource SidebarTextBrush}" Margin="0,2,12,2" FontSize="12"/>
+                <CheckBox Content="Claude(agy)" IsChecked="{Binding DefaultAgyClaude}" IsEnabled="{Binding DefaultAgyClaudeInstalled}"
+                          Foreground="{DynamicResource SidebarTextBrush}" Margin="0,2,0,2" FontSize="12"/>
+            </WrapPanel>
         </Grid>
 
         <Button Content="閉じる" Click="OnClose" HorizontalAlignment="Right" Margin="0,16,0,0" Padding="18,5" IsDefault="True" IsCancel="True"/>

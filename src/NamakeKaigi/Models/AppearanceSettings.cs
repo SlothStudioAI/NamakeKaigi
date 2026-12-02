@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 
 namespace NamakeKaigi.Models;
@@ -7,11 +8,13 @@ namespace NamakeKaigi.Models;
 /// <param name="UserName">あなたの表示名(空なら「あなた」)</param>
 /// <param name="ClaudeName">Claudeの表示名(空なら通常時「クローディ」、簡易表示時「Claude」)</param>
 /// <param name="GeminiName">Geminiの表示名(空なら通常時「ジェミリー」、簡易表示時「Gemini」)</param>
+/// <param name="ChappyName">ChatGPTの表示名(空なら通常時「チャッピー」、簡易表示時「ChatGPT」)</param>
 public sealed record AppearanceSettings(
     bool IsBusinessMode = false,
     string? UserName = null,
     string? ClaudeName = null,
-    string? GeminiName = null)
+    string? GeminiName = null,
+    string? ChappyName = null)
 {
     public static readonly AppearanceSettings Default = new();
 
@@ -29,10 +32,12 @@ public sealed record AppearanceSettings(
             : IsBusinessMode ? "Claude" : Participants.Claude.DisplayName,
         Participants.GeminiId => !string.IsNullOrWhiteSpace(GeminiName) ? GeminiName.Trim()
             : IsBusinessMode ? "Gemini" : Participants.Gemini.DisplayName,
-        Participants.ChappyId => IsBusinessMode ? "ChatGPT" : Participants.Chappy.DisplayName,
+        Participants.ChappyId => !string.IsNullOrWhiteSpace(ChappyName) ? ChappyName.Trim()
+            : IsBusinessMode ? "ChatGPT" : Participants.Chappy.DisplayName,
         Participants.AgyClaudeId => !string.IsNullOrWhiteSpace(ClaudeName) ? $"{ClaudeName.Trim()} (agy)"
             : IsBusinessMode ? "Claude (agy)" : Participants.AgyClaude.DisplayName,
-        Participants.AgyChappyId => IsBusinessMode ? "ChatGPT (agy)" : Participants.AgyChappy.DisplayName,
+        Participants.AgyChappyId => !string.IsNullOrWhiteSpace(ChappyName) ? $"{ChappyName.Trim()} (agy)"
+            : IsBusinessMode ? "ChatGPT (agy)" : Participants.AgyChappy.DisplayName,
         _ => Participants.Get(participantId).DisplayName,
     };
 
@@ -47,7 +52,7 @@ public sealed record AppearanceSettings(
         // ChatGPT の頭文字「C」は Claude と重なるので、「GP」にする
         if (participantId is Participants.ChappyId or Participants.AgyChappyId &&
             (trimmed.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("ChatGPT (agy)", StringComparison.OrdinalIgnoreCase))) return "GP";
-        return trimmed.Length > 0 ? trimmed[..1].ToUpperInvariant() : "?";
+        return trimmed.Length > 0 ? StringInfo.GetNextTextElement(trimmed).ToUpperInvariant() : "?";
     }
 
     /// <summary>簡易表示モード時はフルパスを末尾の名前だけに省略して返す。</summary>

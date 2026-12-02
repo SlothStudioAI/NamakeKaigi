@@ -1146,13 +1146,14 @@ public class UsageAndMeetingStoreTests
         var loadedWithTheme = SettingsLoader.Load(path);
         Assert.Equal("dark-forest", loadedWithTheme.Theme);
 
-        SettingsLoader.SaveAppearance(path, new AppearanceSettings(true, "山田", "設計AI", "査読AI"));
+        SettingsLoader.SaveAppearance(path, new AppearanceSettings(true, "山田", "設計AI", "査読AI", "相棒GPT"));
         var loadedWithAppearance = SettingsLoader.Load(path);
         Assert.NotNull(loadedWithAppearance.Appearance);
         Assert.True(loadedWithAppearance.Appearance!.IsBusinessMode);
         Assert.Equal("山田", loadedWithAppearance.Appearance.UserName);
         Assert.Equal("設計AI", loadedWithAppearance.Appearance.ClaudeName);
         Assert.Equal("査読AI", loadedWithAppearance.Appearance.GeminiName);
+        Assert.Equal("相棒GPT", loadedWithAppearance.Appearance.ChappyName);
     }
 
     [Fact]

@@ -13,6 +13,7 @@ public sealed class ScheduleItemViewModel : ViewModelBase
     private string _nextRunText = "";
     private string _lastResultText = "";
     private bool _isRunning;
+    private bool _isWaitingApproval;
 
     /// <summary>1行を作る。</summary>
     /// <param name="owner">予約の一覧</param>
@@ -36,8 +37,16 @@ public sealed class ScheduleItemViewModel : ViewModelBase
             Raise(nameof(AgentText));
             Raise(nameof(Enabled));
             Raise(nameof(ModelText));
+            Raise(nameof(GroupName));
+            Raise(nameof(GroupDisplayName));
         }
     }
+
+    /// <summary>グループ名(未設定なら空文字)。</summary>
+    public string GroupName => _job.Group ?? "";
+
+    /// <summary>画面に出すグループ名(未設定なら「未分類」)。</summary>
+    public string GroupDisplayName => string.IsNullOrWhiteSpace(_job.Group) ? "未分類" : _job.Group!;
 
     /// <summary>名前。</summary>
     public string Name => _job.Name;
@@ -98,6 +107,13 @@ public sealed class ScheduleItemViewModel : ViewModelBase
         }
     }
 
+    /// <summary>人の確認(HITL)を待っているか。</summary>
+    public bool IsWaitingApproval
+    {
+        get => _isWaitingApproval;
+        internal set => Set(ref _isWaitingApproval, value);
+    }
+
     /// <summary>今すぐ実行する命令。</summary>
     public ICommand RunNowCommand { get; }
 }
@@ -108,10 +124,21 @@ public sealed class ScheduleItemViewModel : ViewModelBase
 /// </summary>
 public sealed class ScheduleViewModel : ViewModelBase
 {
+    /// <summary>汎用状況報告・検収窓口テンプレートの予約ID。</summary>
+    public const string GenericIntakeJobId = "generic_hitl_intake";
+    private const int MaxGroupDigests = 20;
+    private const int MaxExcerptChars = 150;
+
+    private sealed record GroupStepDigest(string JobName, DateTime StartedAt, DateTime FinishedAt, string Result, string Excerpt, string LogPath);
+
     private readonly MeetingRooms _rooms;
     private readonly ScheduleStore _store;
     private readonly Func<DateTime> _clock;
     private readonly HashSet<string> _running = new();
+    private readonly HashSet<string> _abortedJobs = new();
+    private readonly Dictionary<string, DateTime> _runningStarted = new();
+    private readonly Dictionary<string, string> _groupRunIds = new();
+    private readonly Dictionary<string, List<GroupStepDigest>> _groupDigests = new();
     private ScheduleFile _file = ScheduleFile.Empty;
     private bool _loadFailed; // 保存ファイルを読めなかったとき true(空の一覧で、壊れたファイルを上書きしないため)
     private ScheduleRunner _runner;
@@ -136,6 +163,28 @@ public sealed class ScheduleViewModel : ViewModelBase
 
     /// <summary>実行の履歴(新しい順)。</summary>
     public ObservableCollection<ScheduleRunRecord> History { get; } = new();
+
+    /// <summary>予約・履歴・実行中・承認待ちのいずれかが変わったときに通知する(タイムライン更新用)。</summary>
+    public event Action? TimelineChanged;
+
+    /// <summary>人の確認(HITL)を待っている連鎖予約の一覧。</summary>
+    public IReadOnlyList<PendingApproval> WaitingApprovals => _runner.WaitingApprovals;
+
+    /// <summary>指定した予約がいま実行中なら開始時刻を返す(実行中でなければnull)。</summary>
+    /// <param name="jobId">予約の識別名</param>
+    /// <returns>開始時刻</returns>
+    public DateTime? GetRunningStartedAt(string jobId) => _runningStarted.TryGetValue(jobId, out var t) ? t : null;
+
+    /// <summary>指定した予約の1日分の予定時刻を返す(cron＋連鎖でセットされた1回限り予定)。</summary>
+    /// <param name="job">予約</param>
+    /// <param name="day">対象の日</param>
+    /// <returns>予定時刻の一覧</returns>
+    public IReadOnlyList<DateTime> GetScheduledTimesForDay(ScheduledJob job, DateTime day) => _runner.GetScheduledTimesForDay(job, day);
+
+    /// <summary>待機中の1回限り予定(連鎖でセットされた時刻)を返す。</summary>
+    /// <param name="jobId">予約の識別名</param>
+    /// <returns>予定時刻</returns>
+    public DateTime? GetPendingRun(string jobId) => _runner.GetPendingRun(jobId);
 
     /// <summary>保存ファイルが読めないなどの、気づいてほしい知らせ(なければ空)。</summary>
     public string ErrorText
@@ -173,7 +222,7 @@ public sealed class ScheduleViewModel : ViewModelBase
             _loadFailed = true;
             ErrorText = ex.Message;
         }
-        _runner.SetJobs(_file.Jobs, _file.GraceMinutes);
+        _runner.SetJobs(_file.Jobs, _file.GraceMinutes, _file.Groups);
         RebuildItems();
         RefreshHistory();
         RefreshTexts();
@@ -189,7 +238,8 @@ public sealed class ScheduleViewModel : ViewModelBase
             Record(new ScheduleRunRecord(missed.Job.Id, missed.Job.Name, missed.ScheduledAt, now, now, ScheduleRunRecord.Skipped,
                 $"予定の時刻から{_file.GraceMinutes}分以上遅れて気づいたため、見送りました(スリープ中だった可能性があります)。", false, ""));
         }
-        var runs = tick.Due.Select(d => RunAsync(d.Job, d.ScheduledAt, manual: false)).ToList();
+        var runs = tick.Due.Select(d => RunAsync(d.Job, d.ScheduledAt, manual: d.Manual, chainManual: d.Manual,
+            d.GroupName, d.StepIndex, d.RemainingSteps)).ToList();
         RefreshTexts();
         await Task.WhenAll(runs);
         RefreshTexts();
@@ -198,6 +248,46 @@ public sealed class ScheduleViewModel : ViewModelBase
     /// <summary>「今すぐ実行」。予定とは別に、いま1回実行する。</summary>
     /// <param name="job">実行する予約(OFFでも、手動なら実行する)</param>
     public Task RunNowAsync(ScheduledJob job) => RunAsync(job, _clock(), manual: true);
+
+    /// <summary>「今すぐ1周実行」。グループの開始工程から手動で1周ぶんだけ連鎖実行する。</summary>
+    /// <param name="startJob">グループの開始タスク</param>
+    /// <param name="groupName">グループ名(省略時はタスクの所属グループ)</param>
+    /// <param name="startStepIndex">開始工程のインデックス(0始まり)</param>
+    /// <param name="totalSteps">1周ぶんの工程数(省略時はグループの工程数から自動算出)</param>
+    public Task RunGroupAsync(ScheduledJob startJob, string? groupName = null, int startStepIndex = 0, int? totalSteps = null)
+    {
+        var gName = !string.IsNullOrWhiteSpace(groupName) ? groupName!.Trim() : startJob.Group?.Trim();
+        if (!string.IsNullOrEmpty(gName)) ResetGroupSession(gName);
+        var count = totalSteps;
+        if (count is null && !string.IsNullOrEmpty(gName))
+        {
+            var cfg = GetGroupConfig(gName);
+            count = cfg.Steps is { Count: > 0 } ? cfg.Steps.Count
+                : _file.Jobs.Count(j => string.Equals(j.Group?.Trim(), gName, StringComparison.Ordinal));
+        }
+        return RunAsync(startJob, _clock(), manual: true, chainManual: true,
+            gName, startStepIndex, count is > 0 ? count : null);
+    }
+
+    /// <summary>保存されているグループ設定の一覧。</summary>
+    public IReadOnlyList<ScheduleGroupConfig> GroupConfigs => _file.Groups ?? Array.Empty<ScheduleGroupConfig>();
+
+    /// <summary>指定したグループの進行中の実行・次工程待機・HITL確認待ちをすべて緊急停止する。</summary>
+    /// <param name="groupName">停止するグループ名</param>
+    public void StopGroupExecution(string groupName)
+    {
+        var target = (groupName ?? "").Trim();
+        if (string.IsNullOrEmpty(target)) return;
+        _runner.CancelGroup(target);
+        ClearGroupSession(target);
+        var ids = _runner.GetGroupJobIds(target);
+        foreach (var id in ids.Where(id => _running.Contains(id)).ToList())
+        {
+            _abortedJobs.Add(id);
+            _rooms.CancelRunningJob(id);
+        }
+        RefreshTexts();
+    }
 
     /// <summary>予約のON/OFFを切り替えて、保存する。</summary>
     /// <param name="jobId">予約の識別名</param>
@@ -209,6 +299,126 @@ public sealed class ScheduleViewModel : ViewModelBase
         if (!Persist(jobs, rebuild: false)) return;
         foreach (var item in Items.Where(i => i.Job.Id == jobId)) item.Job = jobs.First(j => j.Id == jobId);
         RefreshTexts();
+    }
+
+    /// <summary>グループ自体の有効/無効(ON/OFF)を切り替えて保存する(個別タスクのEnabledは書き換えない)。</summary>
+    /// <param name="groupName">グループ名</param>
+    /// <param name="enabled">グループを有効にするならtrue</param>
+    public void SetGroupEnabled(string groupName, bool enabled)
+    {
+        static string Norm(string? g) => string.IsNullOrWhiteSpace(g) ? "" : g.Trim();
+        var target = groupName == "未分類" ? "" : Norm(groupName);
+        if (!string.IsNullOrEmpty(target))
+        {
+            if (!enabled) StopGroupExecution(target);
+            var cur = GetGroupConfig(target);
+            SaveGroupConfig(cur with { Name = target, Enabled = enabled });
+            return;
+        }
+        var jobs = _file.Jobs.Select(j => Norm(j.Group) == target ? j with { Enabled = enabled } : j).ToList();
+        if (!Persist(jobs, rebuild: false)) return;
+        foreach (var item in Items.Where(i => Norm(i.Job.Group) == target))
+            item.Job = jobs.First(j => j.Id == item.Job.Id);
+        RefreshTexts();
+    }
+
+    /// <summary>指定したグループが有効(ON)かどうかを返す。</summary>
+    public bool IsGroupEnabled(string groupName)
+    {
+        var target = (groupName ?? "").Trim();
+        if (string.IsNullOrEmpty(target) || target == "未分類") return false;
+        var saved = (_file.Groups ?? Array.Empty<ScheduleGroupConfig>()).FirstOrDefault(g => g.Name == target);
+        if (saved is not null) return saved.Enabled;
+        var groupJobs = _file.Jobs.Where(j => string.Equals(j.Group?.Trim(), target, StringComparison.Ordinal)).ToList();
+        return groupJobs.Count > 0 && groupJobs.All(j => j.Enabled);
+    }
+
+    /// <summary>予約が実際に有効かどうか(グループ所属ならグループのON/OFFに従う)を返す。</summary>
+    public bool IsJobEffectiveEnabled(ScheduledJob job) => _runner.IsEffectiveEnabled(job);
+
+    /// <summary>HITLの承認待ちを解除して、待機分数後に次の予約をセットする。</summary>
+    /// <param name="jobId">承認待ちしている予約の識別名</param>
+    /// <returns>承認できたらtrue</returns>
+    public bool ApproveJob(string jobId)
+    {
+        var approval = _runner.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId);
+        var now = _clock();
+        if (!_runner.ApproveAndContinue(jobId, now)) return false;
+        if (!string.IsNullOrWhiteSpace(approval?.GroupName))
+        {
+            if (approval.RemainingSteps is <= 0 || string.IsNullOrWhiteSpace(approval.NextJobId))
+                ClearGroupSession(approval.GroupName);
+            else
+                ResetGroupSession(approval.GroupName);
+        }
+        RefreshTexts();
+        var readyItem = Items.FirstOrDefault(i => _runner.GetPendingRun(i.Job.Id) is { } t && t <= now);
+        if (readyItem is not null)
+        {
+            var ctx = _runner.GetPendingContext(readyItem.Job.Id);
+            _runner.CancelPending(readyItem.Job.Id);
+            _ = RunAsync(readyItem.Job, now, manual: true, chainManual: true, ctx.GroupName, ctx.StepIndex, ctx.RemainingSteps);
+        }
+        return true;
+    }
+
+    /// <summary>HITLの承認待ちを取り消して、連鎖を止める。</summary>
+    /// <param name="jobId">承認待ちしている予約の識別名</param>
+    /// <returns>取り消したらtrue</returns>
+    public bool RejectApproval(string jobId)
+    {
+        var approval = _runner.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId);
+        if (!_runner.RejectApproval(jobId)) return false;
+        if (!string.IsNullOrWhiteSpace(approval?.GroupName))
+            ClearGroupSession(approval.GroupName);
+        RefreshTexts();
+        return true;
+    }
+
+    /// <summary>確認待ち(HITL)の対象となった会議室を開いて選択する。</summary>
+    /// <param name="jobId">確認待ちしている予約の識別名</param>
+    /// <returns>該当する会議室を見つけて開いたらtrue</returns>
+    public bool OpenApprovalRoom(string jobId)
+    {
+        var logPath = GetPendingApprovalLogPath(jobId);
+        return _rooms.SelectByLogPath(logPath);
+    }
+
+    /// <summary>確認待ち(HITL)の対象となった会議室のログパスを返す(なければnull)。</summary>
+    public string? GetPendingApprovalLogPath(string jobId) =>
+        _runner.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId)?.LogPath;
+
+    /// <summary>汎用状況報告・検収窓口テンプレートが登録済みならtrue。</summary>
+    public bool HasGenericIntakeTemplate => _file.Jobs.Any(j => j.Id == GenericIntakeJobId);
+
+    /// <summary>汎用状況報告・検収窓口テンプレートを作成する(保存は呼び出し側で行う)。</summary>
+    public static ScheduledJob CreateGenericIntakeTemplate() => new(
+        Id: GenericIntakeJobId,
+        Name: "📋 状況報告・検収窓口（汎用）",
+        Cron: "",
+        Agent: Participants.GeminiId,
+        Level: PermissionLevelOption.ReadId,
+        Prompt: """
+            このグループ（輪）で直前までに動いた工程の状況を、人間が検収・判断できるようにまとめて報告してください。
+
+            【確認の手順】
+            1. このメッセージ末尾に自動付与されている「[この輪の実行記録]」を確認してください。
+            2. 抜粋だけでは詳細がわからない工程や、エラー・気になる点がある工程は、記載されている「ログ:」のパスを読んで中身を確認してください。
+            3. 以下の形式で簡潔に報告してください：
+               - 完了した工程の要約（何ができたか）
+               - 問題・注意点・不足しているもの（あれば）
+               - 人間が確認・操作すべきこと（承認して次へ進めてよいか、止めて見直すべきか）
+            """,
+        Enabled: false);
+
+    /// <summary>汎用窓口テンプレートが未登録なら予約一覧に追加して返す(既にあれば既存のものを返す)。</summary>
+    public ScheduledJob EnsureGenericIntakeTemplate()
+    {
+        var existing = _file.Jobs.FirstOrDefault(j => j.Id == GenericIntakeJobId);
+        if (existing is not null) return existing;
+        var tpl = CreateGenericIntakeTemplate();
+        AddOrUpdate(tpl);
+        return tpl;
     }
 
     /// <summary>予約を足す。識別名がすでにあれば、その予約を置き換える(編集)。保存して、一覧を作り直す。</summary>
@@ -233,6 +443,163 @@ public sealed class ScheduleViewModel : ViewModelBase
     {
         if (!Participants.All.Any(p => p.Id == agentId)) return agentId;
         return _rooms.Current.Appearance.ResolveParticipantName(agentId);
+    }
+
+    /// <summary>指定したグループの設定を返す(未登録なら空の既定設定)。</summary>
+    /// <param name="groupName">グループ名</param>
+    /// <returns>グループ設定</returns>
+    public ScheduleGroupConfig GetGroupConfig(string groupName)
+    {
+        if (string.IsNullOrWhiteSpace(groupName) || groupName == "未分類")
+            return new ScheduleGroupConfig(groupName, "", null, true);
+        return (_file.Groups ?? Array.Empty<ScheduleGroupConfig>())
+            .FirstOrDefault(g => g.Name == groupName)
+            ?? new ScheduleGroupConfig(groupName, "", null, IsGroupEnabled(groupName));
+    }
+
+    /// <summary>グループ設定(開始cron・開始タスク・有効/無効)を保存して反映する。</summary>
+    /// <param name="config">保存するグループ設定</param>
+    /// <returns>保存できたらtrue</returns>
+    public bool SaveGroupConfig(ScheduleGroupConfig config)
+    {
+        if (_loadFailed)
+        {
+            ErrorText = $"予約のファイルを読めないため、保存しませんでした({_store.Path})";
+            return false;
+        }
+        var groups = (_file.Groups ?? Array.Empty<ScheduleGroupConfig>()).ToList();
+        var index = groups.FindIndex(g => g.Name == config.Name);
+        if (index >= 0) groups[index] = config;
+        else groups.Add(config);
+        var next = _file with { Groups = groups };
+        try
+        {
+            _store.Save(next);
+        }
+        catch (Exception ex)
+        {
+            ErrorText = $"グループ設定を保存できませんでした: {ex.Message}";
+            return false;
+        }
+        _file = next;
+        _runner.SetJobs(_file.Jobs, _file.GraceMinutes, _file.Groups);
+        RefreshTexts();
+        return true;
+    }
+
+    /// <summary>グループ設定と、そのグループに関わる予約の変更(所属・順番・待機分数・HITL)をまとめて保存する。</summary>
+    /// <param name="config">グループ設定</param>
+    /// <param name="updatedJobs">更新する予約一覧(Id一致で置き換える)</param>
+    /// <returns>保存できたらtrue</returns>
+    public bool SaveGroupFlow(ScheduleGroupConfig config, IReadOnlyList<ScheduledJob> updatedJobs)
+    {
+        if (_loadFailed)
+        {
+            ErrorText = $"予約のファイルを読めないため、保存しませんでした({_store.Path})";
+            return false;
+        }
+        var byId = updatedJobs.ToDictionary(j => j.Id);
+        var jobs = _file.Jobs.Select(j => byId.TryGetValue(j.Id, out var u) ? u : j).ToList();
+        var groups = (_file.Groups ?? Array.Empty<ScheduleGroupConfig>()).ToList();
+        var index = groups.FindIndex(g => g.Name == config.Name);
+        if (index >= 0) groups[index] = config;
+        else groups.Add(config);
+        var next = _file with { Jobs = jobs, Groups = groups };
+        try
+        {
+            _store.Save(next);
+        }
+        catch (Exception ex)
+        {
+            ErrorText = $"グループ構成を保存できませんでした: {ex.Message}";
+            return false;
+        }
+        _file = next;
+        _runner.SetJobs(_file.Jobs, _file.GraceMinutes, _file.Groups);
+        RebuildItems();
+        RefreshTexts();
+        return true;
+    }
+
+    /// <summary>グループ名を変更し、所属する予約とグループ設定をまとめて保存する。</summary>
+    /// <param name="oldName">変更前のグループ名</param>
+    /// <param name="newName">変更後のグループ名</param>
+    /// <returns>変更できたらtrue</returns>
+    public bool RenameGroup(string oldName, string newName)
+    {
+        var oldTrimmed = (oldName ?? "").Trim();
+        var newTrimmed = (newName ?? "").Trim();
+        if (string.IsNullOrEmpty(oldTrimmed) || oldTrimmed == "未分類"
+            || string.IsNullOrEmpty(newTrimmed) || newTrimmed == "未分類"
+            || oldTrimmed == newTrimmed)
+            return false;
+        if (_loadFailed)
+        {
+            ErrorText = $"予約のファイルを読めないため、保存しませんでした({_store.Path})";
+            return false;
+        }
+        var exists = _file.Jobs.Any(j => string.Equals(j.Group?.Trim(), newTrimmed, StringComparison.Ordinal))
+            || (_file.Groups?.Any(g => string.Equals(g.Name, newTrimmed, StringComparison.Ordinal)) ?? false);
+        if (exists) return false;
+
+        var jobs = _file.Jobs.Select(j => string.Equals(j.Group?.Trim(), oldTrimmed, StringComparison.Ordinal)
+            ? j with { Group = newTrimmed } : j).ToList();
+        var groups = (_file.Groups ?? Array.Empty<ScheduleGroupConfig>())
+            .Select(g => g.Name == oldTrimmed ? g with { Name = newTrimmed } : g)
+            .ToList();
+        var next = _file with { Jobs = jobs, Groups = groups };
+        try
+        {
+            _store.Save(next);
+        }
+        catch (Exception ex)
+        {
+            ErrorText = $"グループ名を変更できませんでした: {ex.Message}";
+            return false;
+        }
+        _file = next;
+        _runner.SetJobs(_file.Jobs, _file.GraceMinutes, _file.Groups);
+        RebuildItems();
+        RefreshTexts();
+        return true;
+    }
+
+    /// <summary>グループを削除し、所属していた予約を未分類へ戻して保存する。</summary>
+    /// <param name="groupName">削除するグループ名</param>
+    /// <returns>削除できたらtrue</returns>
+    public bool DeleteGroup(string groupName)
+    {
+        var trimmed = (groupName ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed == "未分類") return false;
+        if (_loadFailed)
+        {
+            ErrorText = $"予約のファイルを読めないため、保存しませんでした({_store.Path})";
+            return false;
+        }
+        var hasJobs = _file.Jobs.Any(j => string.Equals(j.Group?.Trim(), trimmed, StringComparison.Ordinal));
+        var hasConfig = _file.Groups?.Any(g => string.Equals(g.Name, trimmed, StringComparison.Ordinal)) ?? false;
+        if (!hasJobs && !hasConfig) return false;
+
+        var jobs = _file.Jobs.Select(j => string.Equals(j.Group?.Trim(), trimmed, StringComparison.Ordinal)
+            ? j with { Group = null, NextJobId = null } : j).ToList();
+        var groups = (_file.Groups ?? Array.Empty<ScheduleGroupConfig>())
+            .Where(g => !string.Equals(g.Name, trimmed, StringComparison.Ordinal))
+            .ToList();
+        var next = _file with { Jobs = jobs, Groups = groups };
+        try
+        {
+            _store.Save(next);
+        }
+        catch (Exception ex)
+        {
+            ErrorText = $"グループを削除できませんでした: {ex.Message}";
+            return false;
+        }
+        _file = next;
+        _runner.SetJobs(_file.Jobs, _file.GraceMinutes, _file.Groups);
+        RebuildItems();
+        RefreshTexts();
+        return true;
     }
 
     /// <summary>追加・編集の窓の状態を作る。選べるモデルと表示名は、いま見ている会議室の設定を使う。</summary>
@@ -271,7 +638,7 @@ public sealed class ScheduleViewModel : ViewModelBase
             return false;
         }
         _file = next;
-        _runner.SetJobs(_file.Jobs, _file.GraceMinutes);
+        _runner.SetJobs(_file.Jobs, _file.GraceMinutes, _file.Groups);
         if (rebuild)
         {
             RebuildItems();
@@ -292,25 +659,148 @@ public sealed class ScheduleViewModel : ViewModelBase
         }
     }
 
-    private async Task RunAsync(ScheduledJob job, DateTime scheduledAt, bool manual)
+    private async Task RunAsync(ScheduledJob job, DateTime scheduledAt, bool manual, bool chainManual = false,
+        string? groupName = null, int stepIndex = -1, int? remainingSteps = null)
     {
+        var gName = ResolveGroupNameForExecution(job, groupName);
         if (!_running.Add(job.Id))
         {
             var now = _clock();
+            var skipRunId = !string.IsNullOrEmpty(gName) && _groupRunIds.TryGetValue(gName, out var existingRunId) ? existingRunId : null;
             Record(new ScheduleRunRecord(job.Id, job.Name, scheduledAt, now, now, ScheduleRunRecord.Skipped,
-                "前の実行がまだ終わっていないため、見送りました。", manual, ""));
+                "前の実行がまだ終わっていないため、見送りました。", manual, "", gName, skipRunId));
             return;
         }
+        _abortedJobs.Remove(job.Id);
+        _runningStarted[job.Id] = _clock();
         SetRunning(job.Id, true);
+        TimelineChanged?.Invoke();
+        ScheduledJob? immediateNext = null;
+        (string? GroupName, int StepIndex, int? RemainingSteps) nextCtx = (null, -1, null);
+        var nextScheduledAt = _clock();
         try
         {
-            Record(await _rooms.RunScheduledAsync(job, scheduledAt, manual, _clock));
+            var runId = string.IsNullOrEmpty(gName) ? null : EnsureGroupRunId(gName);
+            var effectivePrompt = BuildGroupContextPrompt(gName, job.Prompt);
+            var runJob = effectivePrompt == job.Prompt ? job : job with { Prompt = effectivePrompt };
+            var (rawRecord, lastReply) = await _rooms.RunScheduledWithReplyAsync(runJob, scheduledAt, manual, _clock);
+            var record = string.IsNullOrEmpty(gName) ? rawRecord : rawRecord with { GroupName = gName, GroupRunId = runId };
+
+            var aborted = _abortedJobs.Remove(job.Id);
+            var ok = !aborted && record.Result == ScheduleRunRecord.Ok;
+            nextScheduledAt = _clock();
+            if (!aborted)
+            {
+                if (!string.IsNullOrEmpty(gName))
+                    AppendGroupDigest(gName, record, lastReply);
+                _runner.CompleteJob(job, ok, nextScheduledAt, chainManual, gName, stepIndex, remainingSteps, record.LogPath);
+                if (!string.IsNullOrEmpty(gName) && remainingSteps is <= 1 && !_runner.IsWaitingApproval(job.Id))
+                    ClearGroupSession(gName);
+            }
+            Record(record);
+
+            if (ok)
+            {
+                var readyItem = Items.FirstOrDefault(i => _runner.GetPendingRun(i.Job.Id) is { } t && t <= nextScheduledAt);
+                if (readyItem is not null)
+                {
+                    immediateNext = readyItem.Job;
+                    nextCtx = _runner.GetPendingContext(immediateNext.Id);
+                    _runner.CancelPending(immediateNext.Id);
+                }
+            }
         }
         finally
         {
             _running.Remove(job.Id);
+            _runningStarted.Remove(job.Id);
             SetRunning(job.Id, false);
+            TimelineChanged?.Invoke();
         }
+
+        if (immediateNext is not null)
+        {
+            await RunAsync(immediateNext, nextScheduledAt, manual: chainManual, chainManual: chainManual,
+                nextCtx.GroupName, nextCtx.StepIndex, nextCtx.RemainingSteps);
+        }
+    }
+
+    private string? ResolveGroupNameForExecution(ScheduledJob job, string? groupName)
+    {
+        if (!string.IsNullOrWhiteSpace(groupName)) return groupName.Trim();
+        if (!string.IsNullOrWhiteSpace(job.Group)) return job.Group.Trim();
+        return (_file.Groups ?? Array.Empty<ScheduleGroupConfig>())
+            .FirstOrDefault(g => g.Steps?.Any(s => s.JobId == job.Id) == true)?.Name;
+    }
+
+    private string EnsureGroupRunId(string groupName)
+    {
+        if (_groupRunIds.TryGetValue(groupName, out var existing)) return existing;
+        ResetGroupSession(groupName);
+        return _groupRunIds[groupName];
+    }
+
+    private void ResetGroupSession(string groupName)
+    {
+        _groupRunIds[groupName] = $"{_clock():yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..6]}";
+        _groupDigests[groupName] = new List<GroupStepDigest>();
+    }
+
+    private void ClearGroupSession(string groupName)
+    {
+        _groupRunIds.Remove(groupName);
+        _groupDigests.Remove(groupName);
+    }
+
+    private void AppendGroupDigest(string groupName, ScheduleRunRecord record, string? lastReply)
+    {
+        if (!_groupDigests.TryGetValue(groupName, out var list))
+        {
+            list = new List<GroupStepDigest>();
+            _groupDigests[groupName] = list;
+        }
+        list.Add(new GroupStepDigest(
+            record.JobName,
+            record.StartedAt,
+            record.FinishedAt,
+            record.Result,
+            FormatReplyExcerpt(lastReply),
+            record.LogPath));
+        while (list.Count > MaxGroupDigests) list.RemoveAt(0);
+    }
+
+    internal string BuildGroupContextPrompt(string? groupName, string basePrompt)
+    {
+        if (string.IsNullOrEmpty(groupName)) return basePrompt;
+        if (!_groupDigests.TryGetValue(groupName, out var list) || list.Count == 0) return basePrompt;
+        var runId = _groupRunIds.TryGetValue(groupName, out var id) ? id : "";
+        var lines = new List<string>
+        {
+            $"[この輪の実行記録 | グループ: {groupName} | RunId: {runId}]"
+        };
+        for (var i = 0; i < list.Count; i++)
+        {
+            var d = list[i];
+            var status = d.Result switch
+            {
+                ScheduleRunRecord.Ok => "返答あり",
+                ScheduleRunRecord.Error => "実行エラー",
+                _ => "見送り",
+            };
+            var excerptPart = string.IsNullOrEmpty(d.Excerpt) ? "" : $" | 抜粋: {d.Excerpt}";
+            var logPart = string.IsNullOrEmpty(d.LogPath) ? " | ログ: (なし)" : $" | ログ: {d.LogPath}";
+            lines.Add($"{i + 1}. {d.JobName} ({d.StartedAt:HH:mm}-{d.FinishedAt:HH:mm}) | {status}{excerptPart}{logPart}");
+        }
+        return basePrompt + "\n\n" + string.Join("\n", lines);
+    }
+
+    /// <summary>AI返答の本文を工程目次向けの1行抜粋(末尾150文字)に整える。</summary>
+    public static string FormatReplyExcerpt(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var normalized = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Trim();
+        if (normalized.Length <= MaxExcerptChars) return normalized;
+        return "..." + normalized[^MaxExcerptChars..];
     }
 
     private void SetRunning(string jobId, bool running)
@@ -345,16 +835,19 @@ public sealed class ScheduleViewModel : ViewModelBase
         var now = _clock();
         foreach (var item in Items)
         {
+            item.IsWaitingApproval = _runner.IsWaitingApproval(item.Job.Id);
             var error = _runner.CronError(item.Job.Id);
             var next = _runner.NextRun(item.Job, now);
             item.NextRunText = error.Length > 0 ? "⚠ " + error
-                : !item.Job.Enabled ? "止まっています"
+                : item.IsWaitingApproval ? "⏸ 確認待ち(HITL)"
+                : !_runner.IsEffectiveEnabled(item.Job) ? "止まっています"
                 : next is null ? "(次の予定なし)"
                 : next.Value.ToString("M/d(ddd) HH:mm");
             var last = History.FirstOrDefault(r => r.JobId == item.Job.Id);
             item.LastResultText = last is null ? "まだ実行していません"
                 : $"{last.StartedAt:M/d HH:mm} {last.ResultLabel}" + (last.Note.Length > 0 ? $"({last.Note})" : "");
         }
+        TimelineChanged?.Invoke();
     }
 
 }

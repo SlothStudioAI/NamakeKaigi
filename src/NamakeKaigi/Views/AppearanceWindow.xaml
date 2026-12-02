@@ -75,6 +75,7 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="あなたの表示名:" VerticalAlignment="Center" Margin="0,4"/>
@@ -94,6 +95,12 @@
                                  Background="{DynamicResource InputBackgroundBrush}" BorderBrush="{DynamicResource InputBorderBrush}"
                                  Foreground="{DynamicResource TextPrimaryBrush}"
                                  ToolTip="空欄のときは、ふだんは「ジェミリー」、イラストを頭文字にしているときは「Gemini」になります"/>
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="ChatGPT側の表示名:" VerticalAlignment="Center" Margin="0,4"/>
+                        <TextBox x:Name="ChappyNameBox" Grid.Row="3" Grid.Column="1" Padding="8,5" Margin="0,4"
+                                 Background="{DynamicResource InputBackgroundBrush}" BorderBrush="{DynamicResource InputBorderBrush}"
+                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                 ToolTip="空欄のときは、ふだんは「チャッピー」、イラストを頭文字にしているときは「ChatGPT」になります"/>
                     </Grid>
                     <!-- ボタンは入力欄の下に置く(見出しと同じ行に置くと、狭いときに文字と重なるため) -->
                     <Button Content="標準に戻す" Style="{StaticResource SecondaryBtn}" FontSize="11.5" Padding="10,3"

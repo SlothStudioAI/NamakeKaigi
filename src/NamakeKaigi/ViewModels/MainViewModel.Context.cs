@@ -224,13 +224,16 @@ public sealed partial class MainViewModel
             {
                 new("", "自動（軽量モデル優先）"),
             };
-            foreach (var m in Members.Where(m => m.Participant.Id != Participants.UserId && m.IsInstalled))
+            foreach (var m in Members.Where(m => m.Participant.Id != Participants.UserId
+                && m.Participant.Id != Participants.AgyChappyId
+                && m.IsInstalled))
             {
                 var label = m.Participant.Id switch
                 {
                     Participants.ClaudeId => "Claude",
                     Participants.GeminiId => "Gemini",
                     Participants.ChappyId => "ChatGPT",
+                    Participants.AgyClaudeId => "Claude(agy)",
                     _ => m.Participant.DisplayName,
                 };
                 list.Add(new SummaryAgentOption(m.Participant.Id, label));

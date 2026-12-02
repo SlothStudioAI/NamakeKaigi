@@ -87,10 +87,11 @@ public sealed partial class MainViewModel
         AfterPresenceChanged();
     }
 
-    // 設定画面「初期メンバー」用プロパティ(標準AIのみ対象。最低1人は残す)
+    // 設定画面「初期メンバー」用プロパティ(最低1人は残す)
     public bool DefaultClaudeInstalled => ClaudeMember.IsInstalled;
     public bool DefaultGeminiInstalled => GeminiMember.IsInstalled;
     public bool DefaultChappyInstalled => ChappyMember.IsInstalled;
+    public bool DefaultAgyClaudeInstalled => AgyClaudeMember.IsInstalled;
 
     public bool DefaultClaude
     {
@@ -108,6 +109,12 @@ public sealed partial class MainViewModel
     {
         get => _defaultParticipants.Contains(Participants.ChappyId);
         set => SetDefaultParticipant(Participants.ChappyId, value, nameof(DefaultChappy));
+    }
+
+    public bool DefaultAgyClaude
+    {
+        get => _defaultParticipants.Contains(Participants.AgyClaudeId);
+        set => SetDefaultParticipant(Participants.AgyClaudeId, value, nameof(DefaultAgyClaude));
     }
 
     private void SetDefaultParticipant(string id, bool enabled, string propertyName)
@@ -129,10 +136,11 @@ public sealed partial class MainViewModel
             }
             current.Remove(id);
         }
-        _defaultParticipants = NormalizeParticipants(current, allowAgyProxies: false);
+        _defaultParticipants = NormalizeParticipants(current, allowAgyProxies: true);
         Raise(nameof(DefaultClaude));
         Raise(nameof(DefaultGemini));
         Raise(nameof(DefaultChappy));
+        Raise(nameof(DefaultAgyClaude));
         _onDefaultParticipantsChanged?.Invoke(_defaultParticipants);
         if (Messages.Count == 0) ApplyPresence(_defaultParticipants);
     }

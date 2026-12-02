@@ -71,7 +71,7 @@ public sealed partial class MainViewModel : ViewModelBase
         _onDefaultParticipantsChanged = onDefaultParticipantsChanged;
         _roomTitleMaxChars = Math.Max(1, roomTitleMaxChars);
         _sessionFactory = sessionFactory;
-        _defaultParticipants = NormalizeParticipants(defaultParticipants, allowAgyProxies: false);
+        _defaultParticipants = NormalizeParticipants(defaultParticipants, allowAgyProxies: true);
         _clock = clock ?? (() => DateTime.Now);
         _readAloud = new ReadAloudController(speech, voice ?? new VoiceSettings(), name => Raise(name));
         ToggleReadAloudCommand = new RelayCommand(() => ReadAloudOn = !ReadAloudOn, () => ReadAloudAvailable);
@@ -84,7 +84,9 @@ public sealed partial class MainViewModel : ViewModelBase
         var hasAgy = installedAis is null || installedAis.Contains(Participants.GeminiId);
         Members = Participants.All.Select(p => new MemberViewModel(p, OnModelChosen, OnWriterChosen, OnCommandsChosen, OnEffortChosen, OnFullChosen, OnPresenceChosen)
         {
-            IsInstalled = p.Id == Participants.UserId || (Participants.IsAgyProxy(p.Id) ? hasAgy : installedAis is null || installedAis.Contains(p.Id)),
+            // GPT-OSS の agy 終了(2026-11-30)に伴い、チャッピー(agy)は新規追加・参加不可とする(過去ログ表示用定義は維持)
+            IsInstalled = p.Id != Participants.AgyChappyId
+                && (p.Id == Participants.UserId || (Participants.IsAgyProxy(p.Id) ? hasAgy : installedAis is null || installedAis.Contains(p.Id))),
         }).ToList();
         ApplyPresence(_defaultParticipants);
         ApplyWritePermissions();

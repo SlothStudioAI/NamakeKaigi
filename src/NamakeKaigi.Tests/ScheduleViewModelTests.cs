@@ -271,6 +271,124 @@ public class ScheduleViewModelTests : IDisposable
         Assert.StartsWith("Gemini・", vm.Items.Single().AgentText);
 
         var editor = vm.CreateEditor(null);
-        Assert.Equal(new[] { "Claude", "Gemini", "ChatGPT" }, editor.AgentOptions.Select(o => o.Label));
+        Assert.Equal(new[] { "Claude", "Gemini", "ChatGPT", "Claude (agy)" }, editor.AgentOptions.Select(o => o.Label));
+    }
+
+    [Fact]
+    public void SetGroupEnabled_同じグループだけを有効_無効にでき_個別タスクのEnabledは書き換えない()
+    {
+        var a1 = Job("a1") with { Enabled = false, Group = "動画制作" };
+        var a2 = Job("a2") with { Enabled = false, Group = "動画制作" };
+        var other = Job("b1") with { Enabled = false, Group = "運用" };
+        var (vm, _) = Create(3, _ => Reply("ok"), a1, a2, other);
+
+        vm.SetGroupEnabled("動画制作", true);
+
+        Assert.True(vm.IsGroupEnabled("動画制作"));
+        Assert.False(vm.IsGroupEnabled("運用"));
+        Assert.True(vm.IsJobEffectiveEnabled(vm.Items.First(i => i.Job.Id == "a1").Job));
+        Assert.True(vm.IsJobEffectiveEnabled(vm.Items.First(i => i.Job.Id == "a2").Job));
+        Assert.False(vm.IsJobEffectiveEnabled(vm.Items.First(i => i.Job.Id == "b1").Job));
+        // 個別タスクの Enabled は false のまま保持される
+        Assert.False(vm.Items.First(i => i.Job.Id == "a1").Enabled);
+    }
+
+    [Fact]
+    public async Task 連鎖とHITL_完了後に確認待ちになり_承認すると数分後に次が動く()
+    {
+        var j1 = Job("j1", cron: "") with { Enabled = true, Group = "動画制作", NextJobId = "j2", DelayMinutes = 3, RequireApproval = true };
+        var j2 = Job("j2", cron: "") with { Enabled = true, Group = "動画制作" };
+        _now = DateTime.Parse("2026-11-06 09:59:00");
+        var (vm, _) = Create(3, _ => Reply("ok"), j1, j2);
+        vm.SaveGroupConfig(new ScheduleGroupConfig("動画制作", "", "j1", false));
+        _now = DateTime.Parse("2026-11-06 10:00:00");
+
+        await vm.RunGroupAsync(j1, "動画制作", 0, 2);
+
+        Assert.Single(vm.WaitingApprovals);
+        Assert.True(vm.Items.First(i => i.Job.Id == "j1").IsWaitingApproval);
+        Assert.Null(vm.GetPendingRun("j2"));
+
+        // 10:02 に承認すると、10:05 に j2 がセットされ、10:05 の Tick で動く
+        _now = DateTime.Parse("2026-11-06 10:02:00");
+        Assert.True(vm.ApproveJob("j1"));
+        Assert.False(vm.Items.First(i => i.Job.Id == "j1").IsWaitingApproval);
+        Assert.Equal(DateTime.Parse("2026-11-06 10:05:00"), vm.GetPendingRun("j2"));
+
+        _now = DateTime.Parse("2026-11-06 10:05:00");
+        await vm.TickAsync();
+        Assert.Equal("j2", vm.History[0].JobId);
+    }
+
+    [Fact]
+    public async Task グループ実行時の工程目次が次の工程プロンプトへ自動付与され_GroupNameとGroupRunIdが記録される()
+    {
+        var j1 = Job("j1", cron: "") with { Name = "台本作成", Prompt = "台本を書いて", Group = "動画制作", NextJobId = "j2", DelayMinutes = 0 };
+        var j2 = Job("j2", cron: "") with { Name = "検収窓口", Prompt = "状況報告して", Group = "動画制作", RequireApproval = true };
+        var prompts = new List<string>();
+        var (vm, _) = Create(4, prompt =>
+        {
+            prompts.Add(prompt);
+            return Reply(prompts.Count == 1 ? "第1工程の成果物を出力しました。" : "確認完了です。");
+        }, j1, j2);
+
+        await vm.RunGroupAsync(j1, "動画制作", 0, 2);
+
+        Assert.Equal(2, prompts.Count);
+        Assert.DoesNotContain("[この輪の実行記録", prompts[0]);
+        Assert.Contains("[この輪の実行記録 | グループ: 動画制作 | RunId:", prompts[1]);
+        Assert.Contains("1. 台本作成", prompts[1]);
+        Assert.Contains("返答あり", prompts[1]);
+        Assert.Contains("第1工程の成果物を出力しました。", prompts[1]);
+
+        Assert.Equal(2, vm.History.Count);
+        Assert.All(vm.History, r =>
+        {
+            Assert.Equal("動画制作", r.GroupName);
+            Assert.False(string.IsNullOrWhiteSpace(r.GroupRunId));
+        });
+        Assert.Equal(vm.History[0].GroupRunId, vm.History[1].GroupRunId);
+    }
+
+    [Fact]
+    public async Task HITL承認で一区切りリセットされ_次の区間のプロンプトには承認前の記録が載らない()
+    {
+        var j1 = Job("j1", cron: "") with { Name = "工程1", Prompt = "p1", Group = "制作", NextJobId = "j2", DelayMinutes = 0, RequireApproval = true };
+        var j2 = Job("j2", cron: "") with { Name = "工程2", Prompt = "p2", Group = "制作", NextJobId = "j3", DelayMinutes = 0 };
+        var j3 = Job("j3", cron: "") with { Name = "工程3", Prompt = "p3", Group = "制作", RequireApproval = true };
+        var prompts = new List<string>();
+        var (vm, _) = Create(5, prompt =>
+        {
+            prompts.Add(prompt);
+            return Reply($"reply_{prompts.Count}");
+        }, j1, j2, j3);
+
+        await vm.RunGroupAsync(j1, "制作", 0, 3);
+        Assert.Single(prompts);
+        var firstRunId = vm.History[0].GroupRunId;
+
+        Assert.True(vm.ApproveJob("j1"));
+        await Task.Delay(50);
+
+        // ApproveJob は同期的に RunAsync を開始するため、完了を待つ
+        for (var i = 0; i < 40 && prompts.Count < 3; i++) await Task.Delay(25);
+
+        Assert.Equal(3, prompts.Count);
+        // 工程1の承認でリセットされるため、工程2には工程1の記録が載らず、工程3には工程2だけが載る
+        Assert.DoesNotContain("1. 工程1", prompts[1]);
+        Assert.Contains("1. 工程2", prompts[2]);
+        Assert.DoesNotContain("工程1", prompts[2]);
+        Assert.NotEqual(firstRunId, vm.History[0].GroupRunId);
+    }
+
+    [Fact]
+    public void FormatReplyExcerptが空白正規化と150文字末尾切り詰めを行う()
+    {
+        Assert.Equal("", ScheduleViewModel.FormatReplyExcerpt("   \r\n  "));
+        Assert.Equal("あいう えお", ScheduleViewModel.FormatReplyExcerpt("あいう\r\n  えお"));
+
+        var longText = new string('A', 60) + new string('B', 150);
+        var excerpt = ScheduleViewModel.FormatReplyExcerpt(longText);
+        Assert.Equal("..." + new string('B', 150), excerpt);
     }
 }

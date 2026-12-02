@@ -114,6 +114,7 @@ public sealed partial class MainViewModel
         RefreshAllOrderChoice();
         Raise(nameof(LogPathDisplay));
         Raise(nameof(WorkDirDisplay));
+        Raise(nameof(ContextMetricsTooltip));
     }
 
     /// <summary>選べる配色テーマの一覧(緑のバリエーション3種＋ダークモード2種＋オフィス2種)。</summary>

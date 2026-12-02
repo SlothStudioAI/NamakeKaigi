@@ -274,6 +274,10 @@ public class ChappyGuestTests
         Assert.Equal("ChatGPT", business.ResolveParticipantName(Participants.ChappyId));
         Assert.Equal("チャッピー", AppearanceSettings.Default.ResolveParticipantName(Participants.ChappyId));
         Assert.Equal("GP", AppearanceSettings.ResolveInitial(Participants.ChappyId, "ChatGPT"));
+
+        var custom = new AppearanceSettings(ClaudeName: "クロ", ChappyName: "  カスタムGPT  ");
+        Assert.Equal("カスタムGPT", custom.ResolveParticipantName(Participants.ChappyId));
+        Assert.Equal("クロ (agy)", custom.ResolveParticipantName(Participants.AgyClaudeId));
     }
 
     [Fact]

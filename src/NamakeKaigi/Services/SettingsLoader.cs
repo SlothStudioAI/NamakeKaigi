@@ -233,6 +233,7 @@ public static class SettingsLoader
                 ["userName"] = appearance.UserName ?? "",
                 ["claudeName"] = appearance.ClaudeName ?? "",
                 ["geminiName"] = appearance.GeminiName ?? "",
+                ["chappyName"] = appearance.ChappyName ?? "",
             };
         });
     }

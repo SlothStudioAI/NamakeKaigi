@@ -259,36 +259,49 @@
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
-                                        <Grid Width="42" Height="42" VerticalAlignment="Top">
-                                            <Ellipse x:Name="avatarCircle" Width="42" Height="42"
-                                                     Visibility="{Binding ShowImageAvatar, Converter={StaticResource BoolToVisibility}}">
-                                                <Ellipse.Fill>
-                                                    <ImageBrush ImageSource="{Binding AvatarUri}" Stretch="UniformToFill"/>
-                                                </Ellipse.Fill>
-                                                <Ellipse.Style>
-                                                    <Style TargetType="Ellipse">
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding HasBadge}" Value="True">
-                                                                <Setter Property="Stroke" Value="#38BDF8"/>
-                                                                <Setter Property="StrokeThickness" Value="2"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Ellipse.Style>
-                                            </Ellipse>
-                                            <Border Width="42" Height="42" CornerRadius="21"
-                                                    Background="{DynamicResource SidebarLogoBrush}"
-                                                    Visibility="{Binding ShowInitialAvatar, Converter={StaticResource BoolToVisibility}}">
-                                                <TextBlock Text="{Binding InitialText}" Foreground="White" FontWeight="Bold" FontSize="16"
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Top" HorizontalAlignment="Center">
+                                            <Grid Width="42" Height="42">
+                                                <Ellipse x:Name="avatarCircle" Width="42" Height="42"
+                                                         Visibility="{Binding ShowImageAvatar, Converter={StaticResource BoolToVisibility}}">
+                                                    <Ellipse.Fill>
+                                                        <ImageBrush ImageSource="{Binding AvatarUri}" Stretch="UniformToFill"/>
+                                                    </Ellipse.Fill>
+                                                    <Ellipse.Style>
+                                                        <Style TargetType="Ellipse">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding HasBadge}" Value="True">
+                                                                    <Setter Property="Stroke" Value="#38BDF8"/>
+                                                                    <Setter Property="StrokeThickness" Value="2"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Ellipse.Style>
+                                                </Ellipse>
+                                                <Border Width="42" Height="42" CornerRadius="21"
+                                                        Background="{DynamicResource SidebarLogoBrush}"
+                                                        Visibility="{Binding ShowInitialAvatar, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="{Binding InitialText}" Foreground="White" FontWeight="Bold" FontSize="16"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <Border HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                                        Background="#0284C7" BorderBrush="#E0F2FE" BorderThickness="1"
+                                                        CornerRadius="6" Padding="4,1" Margin="0,0,-2,-2"
+                                                        Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="{Binding BadgeText}" Foreground="White" FontSize="9" FontWeight="Bold"/>
+                                                </Border>
+                                            </Grid>
+                                            <!-- 書く担当にしたときの注意(あるAIだけ)。アイコン下の空きスペースに「!」マークを置き、ホバーで文を見せる -->
+                                            <Border Width="16" Height="16" CornerRadius="8" Margin="0,6,0,0" HorizontalAlignment="Center"
+                                                    Background="{DynamicResource SidebarAccentBrush}"
+                                                    Cursor="Help" ToolTipService.InitialShowDelay="100" ToolTipService.ShowDuration="30000"
+                                                    Visibility="{Binding ShowWriterWarning, Converter={StaticResource BoolToVisibility}}">
+                                                <TextBlock Text="!" FontSize="11" FontWeight="Bold" Foreground="White"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                <Border.ToolTip>
+                                                    <TextBlock Text="{Binding DisplayWarning}" TextWrapping="Wrap" MaxWidth="280"/>
+                                                </Border.ToolTip>
                                             </Border>
-                                            <Border HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                                    Background="#0284C7" BorderBrush="#E0F2FE" BorderThickness="1"
-                                                    CornerRadius="6" Padding="4,1" Margin="0,0,-2,-2"
-                                                    Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}">
-                                                <TextBlock Text="{Binding BadgeText}" Foreground="White" FontSize="9" FontWeight="Bold"/>
-                                            </Border>
-                                        </Grid>
+                                        </StackPanel>
                                         <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource SidebarTextBrush}"/>
@@ -402,18 +415,6 @@
                                                         Visibility="{Binding CanEditHarness, Converter={StaticResource BoolToVisibility}}"
                                                         ToolTip="{Binding HarnessTooltip}"/>
                                             </Grid>
-                                            <!-- 書く担当にしたときの注意(あるAIだけ) -->
-                                            <!-- 文は出さず「!」マークだけ置き、マウスを乗せたときに文を見せる -->
-                                            <Border Width="16" Height="16" CornerRadius="8" Margin="0,4,0,0" HorizontalAlignment="Left"
-                                                    Background="{DynamicResource SidebarAccentBrush}"
-                                                    Cursor="Help" ToolTipService.InitialShowDelay="100" ToolTipService.ShowDuration="30000"
-                                                    Visibility="{Binding ShowWriterWarning, Converter={StaticResource BoolToVisibility}}">
-                                                <TextBlock Text="!" FontSize="11" FontWeight="Bold" Foreground="White"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                <Border.ToolTip>
-                                                    <TextBlock Text="{Binding DisplayWarning}" TextWrapping="Wrap" MaxWidth="280"/>
-                                                </Border.ToolTip>
-                                            </Border>
                                             <TextBlock x:Name="status" Text="{Binding StatusText}" FontSize="11" Margin="0,4,0,0"
                                                        TextWrapping="Wrap"
                                                        Foreground="{DynamicResource SidebarMutedTextBrush}"/>
@@ -506,13 +507,16 @@
             <Grid Grid.Column="1">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
+                <!-- タイムラインは入力欄の最下部へ移動したため、ここは空 -->
+
                 <!-- 見出し(1行): 左の列を畳むボタン、会議室の名前、ログ・フォルダを開くボタン、作業フォルダの札、画面の切り替え
                      パスは長いので、ボタンに乗せたときの説明に出す -->
-                <Grid Grid.Row="0" Margin="12,14,28,8">
+                <Grid Grid.Row="1" Margin="12,14,28,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
@@ -573,7 +577,7 @@
 
                 <!-- まとめて見る: 全員の発言を時系列に並べる -->
                 <!-- 発言が増えても重くならないよう、見えている分だけ作る(仮想化。VirtualChatListTemplate) -->
-                <ItemsControl x:Name="ChatList" Grid.Row="1" ItemsSource="{Binding Messages}"
+                <ItemsControl x:Name="ChatList" Grid.Row="2" ItemsSource="{Binding Messages}"
                               ItemTemplate="{StaticResource MessageTemplate}"
                               Template="{StaticResource VirtualChatListTemplate}"
                               ItemsPanel="{StaticResource VirtualChatPanel}" Padding="28,4,28,4"
@@ -588,7 +592,7 @@
                 </ItemsControl>
 
                 <!-- 別々に見る: 参加している人だけ、列を出す(クローディ・ジェミリー・チャッピー。幅と隙間は、MainWindow.xaml.cs の UpdateSplitColumns が参加者に合わせる) -->
-                <Grid x:Name="SplitGrid" Grid.Row="1" Margin="20,0,20,0"
+                <Grid x:Name="SplitGrid" Grid.Row="2" Margin="20,0,20,0"
                       Visibility="{Binding IsSplitView, Converter={StaticResource BoolToVisibility}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" MinWidth="240"/>
@@ -652,7 +656,7 @@
                 </Grid>
 
                 <!-- 会議内検索バー (Ctrl+F) -->
-                <Border x:Name="ChatSearchBar" Grid.Row="1" VerticalAlignment="Top" HorizontalAlignment="Right"
+                <Border x:Name="ChatSearchBar" Grid.Row="2" VerticalAlignment="Top" HorizontalAlignment="Right"
                         Margin="0,8,28,0" Padding="8,6"
                         Background="{DynamicResource PanelBackgroundBrush}"
                         BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1"
@@ -679,8 +683,8 @@
                 </Border>
 
                 <!-- 入力欄(ファイル・フォルダのドラッグ&ドロップに対応) -->
-                <Border x:Name="InputAreaBorder" Grid.Row="2" Background="{DynamicResource PanelBackgroundBrush}" BorderThickness="0,1,0,0"
-                        BorderBrush="{DynamicResource PanelBorderBrush}" Padding="28,12,28,16" Margin="0,12,0,0"
+                <Border x:Name="InputAreaBorder" Grid.Row="3" Background="{DynamicResource PanelBackgroundBrush}" BorderThickness="0,1,0,0"
+                        BorderBrush="{DynamicResource PanelBorderBrush}" Padding="28,12,28,10" Margin="0,12,0,0"
                         AllowDrop="True" PreviewDragOver="OnInputDragOver" PreviewDrop="OnInputDrop">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
@@ -749,13 +753,9 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
-                        <!-- 送信ボタンの上に作業フォルダ未設定の案内・コンテキスト計測・「要約して新しい会議へ」ボタンを配置 -->
-                        <DockPanel LastChildFill="False" Margin="0,0,0,6">
-                            <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource WarningTextBrush}"
-                                       Visibility="{Binding IsWorkDirMissing, Converter={StaticResource BoolToVisibility}}"
-                                       Text="⚠ 作業フォルダが未設定です。上の「作業フォルダを選ぶ（未設定）」から選択すると送信できます"/>
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- 送信ボタンの上に作業フォルダ未設定の案内(または操作ヒント)・コンテキスト計測・「要約して新しい会議へ」ボタンを配置 -->
+                        <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
                             <TextBlock x:Name="ContextMetricsLabel" Text="{Binding ContextMetricsText}" FontSize="11" VerticalAlignment="Center"
                                        ToolTipService.InitialShowDelay="150" ToolTipService.ShowDuration="30000"
                                        ToolTip="{Binding ContextMetricsTooltip}">
@@ -816,9 +816,35 @@
                                 </Button.Style>
                             </Button>
                             </StackPanel>
+                            <Grid VerticalAlignment="Center">
+                                <TextBlock VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource WarningTextBrush}"
+                                           Visibility="{Binding IsWorkDirMissing, Converter={StaticResource BoolToVisibility}}"
+                                           TextTrimming="CharacterEllipsis"
+                                           Text="⚠ 作業フォルダが未設定です。上の「作業フォルダを選ぶ（未設定）」から選択すると送信できます"/>
+                                <TextBlock VerticalAlignment="Center" FontSize="11"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           TextTrimming="CharacterEllipsis"
+                                           Text="Enterで送信 / Shift+Enterで改行 / Ctrl+Vでスクショ添付 / ファイル・フォルダをドラッグ&amp;ドロップで添付">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsWorkDirMissing}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
                         </DockPanel>
 
                         <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
@@ -882,10 +908,35 @@
                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}"
                                     Margin="8,0,0,0" MinHeight="48" Padding="16,0"
                                     ToolTip="実行中のAIの返答を停止(キャンセル)します"/>
+
+                            <!-- 入力欄の下: 発言枠と幅を揃えた1行タイムライン ＋ 右ボタン列と同じ幅の「ループ設定」ボタン -->
+                            <Border x:Name="TimelineDrawerBorder" Grid.Row="1" Grid.Column="0" Visibility="Collapsed"
+                                    Margin="0,8,0,0" Padding="10,4,10,4" CornerRadius="8"
+                                    Background="{DynamicResource SidebarBackgroundBrush}"
+                                    BorderBrush="{DynamicResource TitleBarBorderBrush}" BorderThickness="1">
+                                <DockPanel>
+                                    <TextBlock x:Name="TimelineStatusText" DockPanel.Dock="Left" Width="165"
+                                               VerticalAlignment="Center" Margin="0,0,8,0"
+                                               FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TitleBarTextBrush}"/>
+                                    <Grid Height="24" VerticalAlignment="Center">
+                                        <Canvas x:Name="TimelineCanvas" ClipToBounds="True" Background="Transparent" Cursor="Hand"
+                                                MouseMove="OnTimelineMouseMove"
+                                                MouseLeave="OnTimelineMouseLeave"
+                                                MouseLeftButtonDown="OnTimelineMouseDown"
+                                                MouseLeftButtonUp="OnTimelineMouseUp"
+                                                SizeChanged="OnTimelineSizeChanged"
+                                                ToolTip="マウスで時間確認 / クリックでループ設定画面を開きます"/>
+                                    </Grid>
+                                </DockPanel>
+                            </Border>
+                            <Button x:Name="LoopRunButton" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4"
+                                    Content="ループ設定" Click="OnOpenScheduleCycle" Visibility="Collapsed"
+                                    Style="{StaticResource PrimaryButton}" Background="{DynamicResource PanelInsetBrush}"
+                                    Foreground="{DynamicResource TextPrimaryBrush}"
+                                    Margin="8,8,0,0" Padding="12,4" FontSize="12"
+                                    ToolTip="グループ別のループ設定・確認待ち(HITL)画面を開きます"/>
                         </Grid>
-                        <TextBlock Margin="2,6,0,0" Text="Enterで送信 / Shift+Enterで改行 / Ctrl+Vでスクショ添付 / ファイル・フォルダをドラッグ&amp;ドロップで添付"
-                                   FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                   Foreground="{DynamicResource TextMutedBrush}"/>
                     </StackPanel>
                 </Border>
             </Grid>

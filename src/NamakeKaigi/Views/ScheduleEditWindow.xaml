@@ -72,7 +72,8 @@
                 <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"/>
 
                 <TextBlock Text="実行する時刻(cron式)" Style="{StaticResource Label}"/>
-                <TextBox Text="{Binding Cron, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" Padding="6,4"/>
+                <TextBox Text="{Binding Cron, UpdateSourceTrigger=PropertyChanged}"
+                         IsEnabled="{Binding IsIndividualCronEnabled}" FontFamily="Consolas" Padding="6,4"/>
                 <TextBlock Text="{Binding CronPreview}" Style="{StaticResource Muted}"/>
                 <TextBlock Style="{StaticResource Muted}"
                            Text="書き方: 分 時 日 月 曜日(日本時間のパソコンの時計)。例: 0 4 * * * = 毎日4:00 / 0 0,2 * * * = 0:00と2:00 / */30 * * * * = 30分ごと / 0 9 * * 1-5 = 平日の9:00"/>

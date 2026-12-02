@@ -236,6 +236,17 @@ public class ScheduleEditTests : IDisposable
         session.SetModel(Participants.GeminiId, "gemini-4-argon-medium"); // 画面での選び直しは、これまでどおり保存する
         Assert.Single(saved);
     }
+
+    [Fact]
+    public void グループ所属時は個別cronが無効になり_保存できる()
+    {
+        var j1 = Job("j1") with { Group = "動画制作", NextJobId = "j2" };
+        var editor = new ScheduleEditViewModel(j1, () => _now, Models);
+
+        Assert.True(editor.IsInGroup);
+        Assert.False(editor.IsIndividualCronEnabled);
+        Assert.Equal("", editor.ValidationError);
+    }
 }
 
 internal static class ObjectExtensions

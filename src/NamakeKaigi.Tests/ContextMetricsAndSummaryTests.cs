@@ -273,8 +273,9 @@ public sealed class ContextMetricsAndSummaryTests
             var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("ok", "c1"));
             var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("ok", "g1"));
             var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("ok", "p1"));
+            var agyClaude = new FakeAgent(Participants.AgyClaudeId, "AgyClaude", (_, _, _) => new AgentReply("ok", "p1"));
             var log = new MarkdownLogWriter(Path.Combine(dir.Path, "m"), DateTime.Now);
-            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000);
+            return new ChatSession(new IChatAgent[] { claude, gemini, chappy, agyClaude }, log, 4000);
         }
 
         var vm = new MainViewModel(
@@ -285,6 +286,7 @@ public sealed class ContextMetricsAndSummaryTests
         vm.PropertyChanged += (_, e) => { if (e.PropertyName is not null) raised.Add(e.PropertyName); };
 
         Assert.Contains(vm.SummaryAgentOptions, o => o.Id == Participants.GeminiId && o.Label == "Gemini");
+        Assert.Contains(vm.SummaryAgentOptions, o => o.Id == Participants.AgyClaudeId && o.Label == "Claude(agy)");
 
         vm.IsBusinessMode = true;
 

@@ -4,6 +4,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using NamakeKaigi.Models;
 using NamakeKaigi.Services;
@@ -18,7 +19,12 @@ public partial class MainWindow : Window
 
     private RosterWindow? _rosterWindow;
     private ScheduleWindow? _scheduleWindow;
+    private ScheduleCycleWindow? _scheduleCycleWindow;
     private ScheduleViewModel? _schedule;
+    private ScheduleTimelineViewModel? _timeline;
+    private DispatcherTimer? _timelineTimer;
+    private double? _timelineDownX;
+    private bool _timelineDragged;
     private RemoteQrWindow? _remoteQrWindow;
     private string? _remoteUrl;
 
@@ -389,9 +395,194 @@ public partial class MainWindow : Window
         get => _schedule;
         set
         {
+            if (_schedule is not null) _schedule.TimelineChanged -= OnScheduleTimelineChanged;
             _schedule = value;
-            ScheduleButton.Visibility = value is null ? Visibility.Collapsed : Visibility.Visible; // 予約の機能を使うときだけ、ボタンを出す
+            var vis = value is null ? Visibility.Collapsed : Visibility.Visible;
+            ScheduleButton.Visibility = vis; // 予約の機能を使うときだけ、ボタンを出す
+            TimelineDrawerBorder.Visibility = vis;
+            LoopRunButton.Visibility = vis;
+            if (value is not null)
+            {
+                _timeline = new ScheduleTimelineViewModel(value, () => DateTime.Now);
+                value.TimelineChanged += OnScheduleTimelineChanged;
+                EnsureTimelineTimer();
+                RenderTimeline();
+            }
+            else
+            {
+                _timeline = null;
+                _timelineTimer?.Stop();
+            }
         }
+    }
+
+    private void EnsureTimelineTimer()
+    {
+        if (_timelineTimer is not null)
+        {
+            _timelineTimer.Start();
+            return;
+        }
+        _timelineTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        _timelineTimer.Tick += (_, _) =>
+        {
+            _timeline?.Refresh();
+            RenderTimeline();
+        };
+        _timelineTimer.Start();
+    }
+
+    private void OnScheduleTimelineChanged() => Dispatcher.InvokeAsync(RenderTimeline);
+
+    private void OnOpenScheduleCycle(object sender, RoutedEventArgs e) => OpenScheduleCycle();
+
+    private void OnTimelineSizeChanged(object sender, SizeChangedEventArgs e) => RenderTimeline();
+
+    private void OnTimelineMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _timelineDownX = e.GetPosition(TimelineCanvas).X;
+        _timelineDragged = false;
+        TimelineCanvas.CaptureMouse();
+    }
+
+    private void OnTimelineMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_timeline is null) return;
+        var (left, trackW) = TimelineTrackBounds(TimelineCanvas.ActualWidth);
+        if (trackW <= 1) return;
+        var x = e.GetPosition(TimelineCanvas).X;
+        if (_timelineDownX.HasValue && Math.Abs(x - _timelineDownX.Value) > 4) _timelineDragged = true;
+        _timeline.ScrubTo((x - left) / trackW);
+        RenderTimeline();
+    }
+
+    private void OnTimelineMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (TimelineCanvas.IsMouseCaptured) TimelineCanvas.ReleaseMouseCapture();
+        var clicked = _timelineDownX.HasValue && !_timelineDragged;
+        _timelineDownX = null;
+        _timelineDragged = false;
+        if (clicked) OpenScheduleCycle();
+    }
+
+    private void OnTimelineMouseLeave(object sender, MouseEventArgs e)
+    {
+        if (TimelineCanvas.IsMouseCaptured) return;
+        _timeline?.ClearScrub();
+        RenderTimeline();
+    }
+
+    /// <summary>グループ別の円形サイクルウィンドウ(HITL)を開く。</summary>
+    private void OpenScheduleCycle()
+    {
+        if (Schedule is null) return;
+        if (_scheduleCycleWindow is not null)
+        {
+            _scheduleCycleWindow.Activate();
+            return;
+        }
+        _scheduleCycleWindow = new ScheduleCycleWindow(
+            Schedule,
+            () => OnOpenSchedule(this, new RoutedEventArgs()),
+            () =>
+            {
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                Activate();
+            }) { Owner = this };
+        _scheduleCycleWindow.Closed += (_, _) => _scheduleCycleWindow = null;
+        _scheduleCycleWindow.Show();
+    }
+
+    private static (double Left, double Width) TimelineTrackBounds(double totalWidth)
+    {
+        const double pad = 8.0;
+        return (pad, Math.Max(10, totalWidth - pad * 2));
+    }
+
+    /// <summary>1日の自動実行タイムライン(1本スリムバー)を描き直す。</summary>
+    private void RenderTimeline()
+    {
+        if (_timeline is null) return;
+        var canvas = TimelineCanvas;
+        var width = canvas.ActualWidth;
+        var height = canvas.ActualHeight;
+        canvas.Children.Clear();
+        var status = _timeline.IsScrubbing ? _timeline.ScrubText : $"自動実行予定 ({_timeline.NowText})";
+        TimelineStatusText.Text = status;
+        TimelineStatusText.ToolTip = status;
+        if (width <= 20 || height <= 8) return;
+
+        var (left, trackW) = TimelineTrackBounds(width);
+        var trackBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255));
+        var tickBrush = new SolidColorBrush(Color.FromArgb(65, 255, 255, 255));
+
+        // 6:00 / 12:00 / 18:00 の縦点線
+        for (var h = 6; h <= 18; h += 6)
+        {
+            var tx = left + trackW * (h / 24.0);
+            canvas.Children.Add(new System.Windows.Shapes.Line
+            {
+                X1 = tx, Y1 = 3, X2 = tx, Y2 = height - 3,
+                Stroke = tickBrush, StrokeThickness = 0.8, StrokeDashArray = new DoubleCollection { 2, 2 },
+            });
+        }
+
+        // 1本のメイン線と全グループの●
+        var ly = height / 2.0;
+        canvas.Children.Add(new System.Windows.Shapes.Line { X1 = left, Y1 = ly, X2 = left + trackW, Y2 = ly, Stroke = trackBrush, StrokeThickness = 1.5 });
+        foreach (var dot in _timeline.Dots)
+            DrawTimelineDot(canvas, dot, left, trackW, ly);
+
+        // 現在時刻の縦線
+        var nowX = left + Math.Clamp(_timeline.NowRatio * trackW, 0, trackW);
+        canvas.Children.Add(new System.Windows.Shapes.Line
+        {
+            X1 = nowX, Y1 = 2, X2 = nowX, Y2 = height - 2,
+            Stroke = new SolidColorBrush(Color.FromRgb(248, 113, 113)),
+            StrokeThickness = 1.5,
+            IsHitTestVisible = false,
+        });
+
+        // ユーザーが動かしている時間線(プレビュー)
+        if (_timeline.ScrubRatio is double scrub)
+        {
+            var sx = left + Math.Clamp(scrub * trackW, 0, trackW);
+            canvas.Children.Add(new System.Windows.Shapes.Line
+            {
+                X1 = sx, Y1 = 2, X2 = sx, Y2 = height - 2,
+                Stroke = new SolidColorBrush(Color.FromRgb(250, 204, 21)),
+                StrokeThickness = 1.5,
+                StrokeDashArray = new DoubleCollection { 2, 2 },
+                IsHitTestVisible = false,
+            });
+        }
+    }
+
+    private static void DrawTimelineDot(Canvas canvas, TimelineDot dot, double left, double trackW, double y)
+    {
+        var cx = left + Math.Clamp(dot.Ratio * trackW, 4, trackW - 4);
+        var size = dot.Status == TimelineDotStatus.Running ? 9.0 : 7.5;
+        var color = dot.Status switch
+        {
+            TimelineDotStatus.Completed => Color.FromRgb(34, 197, 94),
+            TimelineDotStatus.Running => Color.FromRgb(56, 189, 248),
+            TimelineDotStatus.WaitingApproval => Color.FromRgb(245, 158, 11),
+            TimelineDotStatus.Error => Color.FromRgb(239, 68, 68),
+            TimelineDotStatus.Skipped => Color.FromRgb(100, 116, 139),
+            _ => Color.FromRgb(203, 213, 225),
+        };
+        var ellipse = new System.Windows.Shapes.Ellipse
+        {
+            Width = size,
+            Height = size,
+            Fill = new SolidColorBrush(color),
+            Stroke = new SolidColorBrush(Color.FromArgb(180, 15, 23, 42)),
+            StrokeThickness = 1,
+            ToolTip = dot.ToolTipText,
+        };
+        Canvas.SetLeft(ellipse, cx - size / 2);
+        Canvas.SetTop(ellipse, y - size / 2);
+        canvas.Children.Add(ellipse);
     }
 
     /// <summary>「自動実行」が押されたとき。予約の窓を開く(閉じなくても会議を操作できる。開いていれば前に出す)。</summary>

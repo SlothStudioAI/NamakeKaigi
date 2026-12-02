@@ -6,7 +6,8 @@ namespace NamakeKaigi.ViewModels;
 /// <summary>予約1回ぶんの実行結果(部屋が返す)。</summary>
 /// <param name="Ok">返答が届いたらtrue(エラーがあればfalse)</param>
 /// <param name="Note">補足(失敗の理由など。成功なら空)</param>
-public sealed record ScheduleOutcome(bool Ok, string Note);
+/// <param name="LastReply">この実行で届いた最後のAI返答本文(工程目次の抜粋用)</param>
+public sealed record ScheduleOutcome(bool Ok, string Note, string? LastReply = null);
 
 /// <summary>メイン画面の状態とコマンド(partial): 予約(定期実行)として、決まった相手に決まった段階で本文を送る。</summary>
 public sealed partial class MainViewModel
@@ -25,6 +26,13 @@ public sealed partial class MainViewModel
         var member = Members.FirstOrDefault(m => m.Participant.Id == job.Agent);
         if (member is null || member.Participant.Id == Participants.UserId)
             return new ScheduleOutcome(false, $"相手「{job.Agent}」が見つかりません(claude / gemini / chappy のどれかを書いてください)。");
+        // 自動実行で指定された相手がインストール済みなら、初期メンバーに入っていなくても自動でこの会議室に参加させる
+        if (!member.IsPresent && member.IsInstalled)
+        {
+            member.IsInRoom = true;
+            member.SetPresentSilently(true);
+            AfterPresenceChanged();
+        }
         if (!member.IsPresent)
             return new ScheduleOutcome(false, $"{member.DisplayName}は、この会議室に参加していません。");
         if (member.LevelOptions.All(o => o.Id != job.Level))
@@ -52,8 +60,12 @@ public sealed partial class MainViewModel
         await SendCoreAsync(display, job.Prompt, new[] { job.Agent });
 
         var errors = Messages.Where(m => !before.Contains(m) && m.IsError).Select(m => m.Text).ToList();
+        var lastReply = Messages
+            .Where(m => !before.Contains(m) && !m.IsError && !m.IsUser && !string.IsNullOrWhiteSpace(m.Text))
+            .Select(m => m.Text)
+            .LastOrDefault();
         return errors.Count == 0
-            ? new ScheduleOutcome(true, "")
-            : new ScheduleOutcome(false, string.Join(" / ", errors));
+            ? new ScheduleOutcome(true, "", lastReply)
+            : new ScheduleOutcome(false, string.Join(" / ", errors), lastReply);
     }
 }

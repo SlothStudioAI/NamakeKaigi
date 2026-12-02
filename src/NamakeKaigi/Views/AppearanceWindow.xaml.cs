@@ -20,6 +20,7 @@ public partial class AppearanceWindow : Window
         UserNameBox.Text = current.UserName ?? "";
         ClaudeNameBox.Text = current.ClaudeName ?? "";
         GeminiNameBox.Text = current.GeminiName ?? "";
+        ChappyNameBox.Text = current.ChappyName ?? "";
     }
 
     /// <summary>画面の入力値から新しい設定を組み立てる(イラストの切り替えは、いまの値のまま)。</summary>
@@ -28,6 +29,7 @@ public partial class AppearanceWindow : Window
         UserName = UserNameBox.Text.Trim(),
         ClaudeName = ClaudeNameBox.Text.Trim(),
         GeminiName = GeminiNameBox.Text.Trim(),
+        ChappyName = ChappyNameBox.Text.Trim(),
     };
 
     private void OnResetDefaultPreset(object sender, RoutedEventArgs e)
@@ -35,6 +37,7 @@ public partial class AppearanceWindow : Window
         UserNameBox.Text = "";
         ClaudeNameBox.Text = "";
         GeminiNameBox.Text = "";
+        ChappyNameBox.Text = "";
     }
 
     private void OnSave(object sender, RoutedEventArgs e)

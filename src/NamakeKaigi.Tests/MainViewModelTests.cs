@@ -716,12 +716,14 @@ public class MainViewModelTests
         Assert.Equal("Claude", vm.Messages[1].DisplayName);
         Assert.Equal("🔍 Geminiに聞く", vm.Messages[1].AskTargets[0].Label);
 
-        // 自由な名前変更
-        vm.UpdateAppearance(new AppearanceSettings(true, "リーダー", "メイン担当", "QA担当"));
+        // 自由な名前変更(ChappyName と Claude(agy) 連動も確認)
+        vm.UpdateAppearance(new AppearanceSettings(true, "リーダー", "メイン担当", "QA担当", "補助GPT"));
         Assert.Equal("NamakeKaigi", vm.AppTitle); // アプリ名は変えられない
         Assert.Equal("NamakeKaigi — Meeting-Driven Development", vm.WindowHeaderTitle); // MDDも簡易表示で消えない
         Assert.Equal("メイン担当", vm.ClaudeDisplayName);
         Assert.Equal("QA担当", vm.GeminiDisplayName);
+        Assert.Equal("補助GPT", vm.ChappyDisplayName);
+        Assert.Equal("メイン担当 (agy)", vm.AgyClaudeDisplayName);
         Assert.Equal("🔍 QA担当に聞く", vm.Messages[1].AskTargets[0].Label);
     }
 
@@ -803,7 +805,7 @@ public class MainViewModelTests
         Assert.False(vm.ClaudePresent);
         Assert.True(vm.CanAddMember);
         Assert.Contains(vm.AddableMembers, m => m.Participant.Id == Participants.AgyClaudeId);
-        Assert.Contains(vm.AddableMembers, m => m.Participant.Id == Participants.AgyChappyId);
+        Assert.DoesNotContain(vm.AddableMembers, m => m.Participant.Id == Participants.AgyChappyId);
         Assert.Contains(vm.AddableMembers, m => m.Participant.Id == Participants.ClaudeId);
 
         // agyクロを追加するとサイドバーと宛先に現れる
