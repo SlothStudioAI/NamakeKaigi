@@ -634,10 +634,20 @@ public sealed class ChatSession : IChatSession
         SaveState();
     }
 
+    /// <summary>前の会議から引き継いだ要約(引き継ぎ会議のみ)。</summary>
+    public string? InitialSummary => _initialSummary;
+
+    /// <summary>引き継ぎ直後の要約などを即座に状態ファイルへ保存する。</summary>
+    public void PersistInitialState()
+    {
+        _log.EnsureLogFile();
+        SaveState();
+    }
+
     private void SaveState()
     {
         var entries = _transcript.GetEntriesSnapshot();
-        if (entries.Count == 0) return; // まだ1件も発言がない会議は状態ファイルを作らない
+        if (entries.Count == 0 && string.IsNullOrWhiteSpace(_initialSummary)) return; // 通常の未発言会議は状態ファイルを作らない
         lock (_stateLock)
         {
             var state = new MeetingState

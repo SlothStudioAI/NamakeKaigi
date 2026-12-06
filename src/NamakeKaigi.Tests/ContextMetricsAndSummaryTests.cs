@@ -121,7 +121,17 @@ public sealed class ContextMetricsAndSummaryTests
         await vm.SummarizeAndNewMeetingAsync();
 
         Assert.Single(summaryAgent.Calls);
-        Assert.Empty(vm.Messages); // 新セッションに切り替わり画面はクリア
+        // 新セッションに切り替わり、引き継ぎ要約＋最後の1往復(ユーザー発言＋Claude返答)が見返し用として表示される
+        Assert.Equal(3, vm.Messages.Count);
+        Assert.All(vm.Messages, m => Assert.True(m.IsHandoverPreview));
+        Assert.Contains("テスト完了", vm.Messages[0].Text);
+        Assert.Equal("テスト発言", vm.Messages[1].Text);
+        Assert.Equal("了解です", vm.Messages[2].Text);
+        Assert.True(vm.ClaudeMember.CanChangePresence); // 見返し用プレビューだけでは参加者ロックされない
+        vm.ClaudeMember.IsPresent = false;
+        Assert.False(vm.ClaudeMember.IsPresent); // 実際にチェックを外せる
+        vm.ClaudeMember.IsPresent = true;
+        vm.Target = ChatTarget.Claude;
         Assert.False(vm.IsContextAlert);
 
         // 新セッションで発言すると裏で引き継ぎ要約が渡される
@@ -575,5 +585,207 @@ public sealed class ContextMetricsAndSummaryTests
         Assert.Equal(PermissionLevelOption.PartialId, vm.ClaudeMember.SelectedLevelId);
         Assert.Equal(PermissionLevelOption.FullId, vm.GeminiMember.SelectedLevelId);
         Assert.Equal(PermissionLevelOption.ReadId, vm.ChappyMember.SelectedLevelId);
+    }
+
+    [Fact]
+    public void 先頭タグを付けて引き継いだ場合も旧世代の同名会議が引き継ぎ済み扱いになる()
+    {
+        using var dir = new TempDir();
+        var t1 = new DateTime(2026, 12, 1, 10, 0, 0);
+        var t2 = new DateTime(2026, 12, 5, 10, 0, 0);
+
+        // 旧世代: タグなし「なまけ会議」
+        var oldDir = Path.Combine(dir.Path, "20261201_100000", "なまけ会議");
+        MeetingStore.SaveState(Path.Combine(oldDir, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t1,
+            Entries = new List<ChatEntry> { new(Participants.UserId, "旧会議", t1) },
+        });
+
+        // 新世代: タグ付き「【開発】なまけ会議_20261205」(InitialSummaryあり)
+        var newDir = Path.Combine(dir.Path, "20261205_100000", "【開発】なまけ会議_20261205");
+        MeetingStore.SaveState(Path.Combine(newDir, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t2,
+            InitialSummary = "引き継ぎ要約",
+            Entries = new List<ChatEntry> { new(Participants.UserId, "新会議", t2) },
+        });
+
+        // 別カテゴリの同名会議: 「【仕事】なまけ会議」は巻き込まれて隠れない
+        var otherDir = Path.Combine(dir.Path, "20261202_100000", "【仕事】なまけ会議");
+        MeetingStore.SaveState(Path.Combine(otherDir, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t1.AddDays(1),
+            Entries = new List<ChatEntry> { new(Participants.UserId, "仕事会議", t1.AddDays(1)) },
+        });
+
+        var list = MeetingStore.ListMeetings(dir.Path);
+        Assert.True(list.Single(m => m.FolderPath == oldDir).IsHandedOver);
+        Assert.False(list.Single(m => m.FolderPath == newDir).IsHandedOver);
+        Assert.False(list.Single(m => m.FolderPath == otherDir).IsHandedOver);
+
+        // 手動での非表示(引き継ぎ済み設定)と解除も動作する
+        MeetingStore.SetHandedOver(otherDir, true);
+        Assert.True(MeetingStore.LoadState(otherDir).IsHandedOver);
+        MeetingStore.SetHandedOver(otherDir, false);
+        Assert.False(MeetingStore.LoadState(otherDir).IsHandedOver);
+
+        // 自動判定で隠れていた旧世代を手動で「一覧に戻す」と、再読込後も一覧に残り、再度隠すとまた隠れる
+        MeetingStore.SetHandedOver(oldDir, false);
+        var afterUnhide = MeetingStore.ListMeetings(dir.Path);
+        Assert.False(afterUnhide.Single(m => m.FolderPath == oldDir).IsHandedOver);
+
+        MeetingStore.SetHandedOver(oldDir, true);
+        var afterRehide = MeetingStore.ListMeetings(dir.Path);
+        Assert.True(afterRehide.Single(m => m.FolderPath == oldDir).IsHandedOver);
+    }
+
+    [Fact]
+    public async Task 引き継ぎ要約の吹き出しは指定された要約担当AIの発言として表示される()
+    {
+        using var dir = new TempDir();
+        var count = 0;
+        IChatSession CreateSession(string? summary)
+        {
+            count++;
+            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"));
+            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
+            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
+            var log = new MarkdownLogWriter(Path.Combine(dir.Path, $"m{count}"), DateTime.Now);
+            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000, workDir: dir.Path, initialSummary: summary);
+        }
+
+        var geminiSummaryAgent = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("## 決定事項\n- Geminiで要約", "s1"));
+        var summaryService = new MeetingSummaryService(s => s.AgentId == Participants.GeminiId ? geminiSummaryAgent : null);
+        var settings = new SummarySettings(Enabled: true, AgentId: Participants.GeminiId);
+        var vm = new MainViewModel(
+            () => CreateSession(null),
+            summarySessionFactory: CreateSession,
+            summaryService: summaryService,
+            summarySettings: settings);
+
+        vm.Target = ChatTarget.Claude;
+        vm.InputText = "テスト";
+        await vm.SendAsync();
+
+        await vm.SummarizeAndNewMeetingAsync();
+
+        Assert.Equal(Participants.GeminiId, vm.Messages[0].Speaker.Id);
+        Assert.Contains("Geminiで要約", vm.Messages[0].Text);
+    }
+
+    [Fact]
+    public async Task 要約AIが自動のとき実際に成功した候補AIが引き継ぎ要約の吹き出し発言者になる()
+    {
+        using var dir = new TempDir();
+        var count = 0;
+        IChatSession CreateSession(string? summary)
+        {
+            count++;
+            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"));
+            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
+            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
+            var log = new MarkdownLogWriter(Path.Combine(dir.Path, $"m{count}"), DateTime.Now);
+            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000, workDir: dir.Path, initialSummary: summary);
+        }
+
+        var geminiSummaryAgent = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("## 決定事項\n- フォールバックでGemini要約", "s1"));
+        // 自動選択の1番目(Claude)は使えず、2番目(Gemini)で成功するケース
+        var summaryService = new MeetingSummaryService(s => s.AgentId == Participants.GeminiId ? geminiSummaryAgent : null);
+        var settings = new SummarySettings(Enabled: true, AgentId: "");
+        var vm = new MainViewModel(
+            () => CreateSession(null),
+            summarySessionFactory: CreateSession,
+            summaryService: summaryService,
+            summarySettings: settings);
+
+        vm.Target = ChatTarget.Claude;
+        vm.InputText = "テスト";
+        await vm.SendAsync();
+
+        await vm.SummarizeAndNewMeetingAsync();
+
+        Assert.Equal(Participants.GeminiId, vm.Messages[0].Speaker.Id);
+        Assert.Contains("フォールバックでGemini要約", vm.Messages[0].Text);
+    }
+
+    [Fact]
+    public async Task 既存summary_mdから過去会議を開くときも要約担当AI設定に合わせた発言者になる()
+    {
+        using var dir = new TempDir();
+        var folder = Path.Combine(dir.Path, "20261206_100000", "過去会議");
+        MeetingStore.SaveState(Path.Combine(folder, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = new DateTime(2026, 12, 6, 10, 0, 0),
+            Entries = new List<ChatEntry> { new(Participants.UserId, "旧発言", new DateTime(2026, 12, 6, 10, 0, 0)) },
+        });
+        MeetingStore.SaveSummary(folder, "既存要約テキスト");
+
+        var count = 0;
+        IChatSession CreateSession(string? summary)
+        {
+            count++;
+            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"));
+            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
+            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
+            var log = new MarkdownLogWriter(Path.Combine(dir.Path, $"next_{count}"), DateTime.Now);
+            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000, workDir: dir.Path, initialSummary: summary);
+        }
+
+        var vm = new MainViewModel(
+            () => CreateSession(null),
+            summarySessionFactory: CreateSession,
+            summarySettings: new SummarySettings(Enabled: true, AgentId: Participants.ChappyId));
+
+        var past = MeetingStore.ListMeetings(dir.Path).Single();
+        await vm.OpenPastMeetingWithSummaryAsync(past);
+
+        Assert.Equal(Participants.ChappyId, vm.Messages[0].Speaker.Id);
+        Assert.Contains("既存要約テキスト", vm.Messages[0].Text);
+    }
+
+    [Fact]
+    public async Task 引き継ぎ後の会議で最初の発言をするとCanAddMemberと参加ロックの変更通知が発火する()
+    {
+        using var dir = new TempDir();
+        var count = 0;
+        IChatSession CreateSession(string? summary)
+        {
+            count++;
+            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"));
+            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
+            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
+            var agyClaude = new FakeAgent(Participants.AgyClaudeId, "Claude(agy)", (_, _, _) => new AgentReply("ac", "ac1"));
+            var log = new MarkdownLogWriter(Path.Combine(dir.Path, $"m{count}"), DateTime.Now);
+            return new ChatSession(new IChatAgent[] { claude, gemini, chappy, agyClaude }, log, 4000, workDir: dir.Path, initialSummary: summary);
+        }
+
+        var summaryAgent = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("## 決定事項\n- 要約", "s1"));
+        var summaryService = new MeetingSummaryService(_ => summaryAgent);
+        var vm = new MainViewModel(
+            () => CreateSession(null),
+            summarySessionFactory: CreateSession,
+            summaryService: summaryService,
+            summarySettings: new SummarySettings(Enabled: true));
+
+        vm.Target = ChatTarget.Claude;
+        vm.InputText = "旧会議";
+        await vm.SendAsync();
+        await vm.SummarizeAndNewMeetingAsync();
+
+        // 引き継ぎ直後はプレビューのみで未開始なのでメンバー追加・変更可能
+        Assert.True(vm.CanAddMember);
+        Assert.True(vm.ClaudeMember.CanChangePresence);
+
+        var changedProps = new List<string?>();
+        vm.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName);
+
+        vm.Target = ChatTarget.Claude;
+        vm.InputText = "新会議の最初の発言";
+        await vm.SendAsync();
+
+        Assert.False(vm.CanAddMember);
+        Assert.False(vm.ClaudeMember.CanChangePresence);
+        Assert.Contains(nameof(MainViewModel.CanAddMember), changedProps);
     }
 }

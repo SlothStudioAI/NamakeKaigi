@@ -22,17 +22,19 @@ public sealed class MessageViewModel : ViewModelBase
     /// <param name="time">発言の時刻</param>
     /// <param name="isError">AIの失敗の知らせならtrue</param>
     /// <param name="targetIds">あなたの発言の宛先(別々に見る画面で、どちらの列に出すかに使う)</param>
+    /// <param name="isHandoverPreview">引き継ぎ時の見返し用プレビュー表示ならtrue(会話開始ロックの対象外)</param>
     public MessageViewModel(Participant speaker, string text, DateTime time, bool isError = false,
-        IReadOnlyList<string>? targetIds = null)
+        IReadOnlyList<string>? targetIds = null, bool isHandoverPreview = false)
     {
         Speaker = speaker;
         _text = text;
         Time = time;
         IsError = isError;
         TargetIds = targetIds ?? Array.Empty<string>();
+        IsHandoverPreview = isHandoverPreview;
         _displayName = speaker.DisplayName;
         // 意見を聞く相手は、発言者以外の標準AI(参加していない人のボタンは、あとで隠す。agy経由が参加したときはApplyPresenceで足す)
-        AskTargets = IsUser || IsError
+        AskTargets = IsUser || IsError || IsHandoverPreview
             ? new ObservableCollection<AskTargetViewModel>()
             : new ObservableCollection<AskTargetViewModel>(
                 Participants.StandardAis
@@ -44,6 +46,8 @@ public sealed class MessageViewModel : ViewModelBase
     public DateTime Time { get; }
     public bool IsError { get; }
     public IReadOnlyList<string> TargetIds { get; }
+    /// <summary>引き継ぎ時の見返し用プレビュー表示ならtrue。</summary>
+    public bool IsHandoverPreview { get; }
 
     /// <summary>本文(流れてくる間は、増えていく)。</summary>
     public string Text

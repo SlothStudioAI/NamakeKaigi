@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using NamakeKaigi.ViewModels;
@@ -14,28 +16,41 @@ public partial class ScheduleCycleWindow : Window
     private readonly ScheduleCycleViewModel _viewModel;
     private readonly Action _openScheduleList;
     private readonly DispatcherTimer _timer;
+    private readonly RotateTransform _flowRotate = new(0, ScheduleCycleViewModel.Center, ScheduleCycleViewModel.Center);
+    private Canvas? _flowMotionCanvas;
+    private bool _isFlowAnimating;
+    private Point _stepDragStart;
+    private GroupFlowStepViewModel? _draggedStep;
 
     /// <summary>画面を作る。</summary>
     /// <param name="schedule">自動実行の状態</param>
     /// <param name="openScheduleList">予約一覧・編集窓を開く処理</param>
     /// <param name="activateMainWindow">メイン画面(会議室)を前面に出す処理</param>
-    public ScheduleCycleWindow(ScheduleViewModel schedule, Action openScheduleList, Action? activateMainWindow = null)
+    /// <param name="openApprovalDetail">承認待ちの詳細ウィンドウを開く処理(JobId)</param>
+    public ScheduleCycleWindow(ScheduleViewModel schedule, Action openScheduleList, Action? activateMainWindow = null, Action<string>? openApprovalDetail = null)
     {
         InitializeComponent();
         _openScheduleList = openScheduleList;
-        _viewModel = new ScheduleCycleViewModel(schedule, () => DateTime.Now, activateMainWindow, ConfirmDeleteGroup);
+        _viewModel = new ScheduleCycleViewModel(schedule, () => DateTime.Now, activateMainWindow, ConfirmDeleteGroup, openApprovalDetail);
         DataContext = _viewModel;
         _viewModel.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(ScheduleCycleViewModel.SelectedGroup) or nameof(ScheduleCycleViewModel.SelectedNode))
                 Dispatcher.InvokeAsync(RenderCycle);
+            else if (e.PropertyName is nameof(ScheduleCycleViewModel.IsGroupRunningOrWaiting) or nameof(ScheduleCycleViewModel.HasPendingApproval))
+                Dispatcher.InvokeAsync(UpdateFlowAnimation);
         };
         _viewModel.Nodes.CollectionChanged += (_, _) => Dispatcher.InvokeAsync(RenderCycle);
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _timer.Tick += (_, _) => _viewModel.RefreshIfRunning();
         _timer.Start();
-        Closed += (_, _) => _timer.Stop();
+        Closed += (_, _) =>
+        {
+            _timer.Stop();
+            _isFlowAnimating = false;
+            _flowRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        };
 
         RenderCycle();
     }
@@ -115,13 +130,81 @@ public partial class ScheduleCycleWindow : Window
 
     private void OnOpenScheduleList(object sender, RoutedEventArgs e) => _openScheduleList();
 
+    /// <summary>文字装飾(Run等)を含むクリック元から親を辿り、入力欄やボタン上の操作かを判定する。</summary>
+    public static bool IsInteractiveControl(DependencyObject? d)
+    {
+        while (d is not null)
+        {
+            if (d is ButtonBase or TextBoxBase) return true;
+            d = d is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d)
+                : LogicalTreeHelper.GetParent(d);
+        }
+        return false;
+    }
+
+    private void OnFlowStepPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _draggedStep = null;
+        if (!_viewModel.CanEditFlow || sender is not FrameworkElement { DataContext: GroupFlowStepViewModel step }) return;
+        if (IsInteractiveControl(e.OriginalSource as DependencyObject)) return;
+        _stepDragStart = e.GetPosition(this);
+        _draggedStep = step;
+    }
+
+    private void OnFlowStepPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _draggedStep is null) return;
+        var pos = e.GetPosition(this);
+        if (Math.Abs(pos.X - _stepDragStart.X) < SystemParameters.MinimumHorizontalDragDistance
+            && Math.Abs(pos.Y - _stepDragStart.Y) < SystemParameters.MinimumVerticalDragDistance)
+        {
+            return;
+        }
+        var step = _draggedStep;
+        _draggedStep = null;
+        DragDrop.DoDragDrop((DependencyObject)sender, new DataObject(typeof(GroupFlowStepViewModel), step), DragDropEffects.Move);
+    }
+
+    private void OnFlowStepDragOver(object sender, DragEventArgs e)
+    {
+        if (!_viewModel.CanEditFlow
+            || !e.Data.GetDataPresent(typeof(GroupFlowStepViewModel))
+            || sender is not FrameworkElement { DataContext: GroupFlowStepViewModel })
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+        e.Effects = DragDropEffects.Move;
+        e.Handled = true;
+    }
+
+    private void OnFlowStepDrop(object sender, DragEventArgs e)
+    {
+        if (!_viewModel.CanEditFlow
+            || e.Data.GetData(typeof(GroupFlowStepViewModel)) is not GroupFlowStepViewModel sourceStep
+            || sender is not FrameworkElement { DataContext: GroupFlowStepViewModel targetStep })
+        {
+            return;
+        }
+        var targetIndex = _viewModel.FlowSteps.IndexOf(targetStep);
+        if (targetIndex >= 0) _viewModel.MoveStepTo(sourceStep, targetIndex);
+        e.Handled = true;
+    }
+
     /// <summary>円形軌道・円弧つながり線・各工程ノードを Canvas に描き直す。</summary>
     private void RenderCycle()
     {
         var canvas = CycleCanvas;
         canvas.Children.Clear();
+        _flowMotionCanvas = null;
         var nodes = _viewModel.Nodes;
-        if (nodes.Count == 0) return;
+        if (nodes.Count == 0)
+        {
+            UpdateFlowAnimation();
+            return;
+        }
 
         // ベースの円軌道
         var ring = new Ellipse
@@ -144,11 +227,58 @@ public partial class ScheduleCycleWindow : Window
             AddArcConnector(canvas, cur, next);
         }
 
+        // 実行中に時計回りへ回転する矢印レイヤー(ノードカードの下をくぐる)
+        _flowMotionCanvas = CreateFlowMotionCanvas();
+        canvas.Children.Add(_flowMotionCanvas);
+
         // 各工程ノード(通常タスク＋ユーザータスク)
         foreach (var node in nodes)
         {
             var card = CreateNodeCard(node);
             canvas.Children.Add(card);
+        }
+
+        UpdateFlowAnimation();
+    }
+
+    /// <summary>実行中に時計回りへ回転させる矢印リングを作成する。</summary>
+    private Canvas CreateFlowMotionCanvas()
+    {
+        var layer = new Canvas
+        {
+            Width = ScheduleCycleViewModel.Center * 2,
+            Height = ScheduleCycleViewModel.Center * 2,
+            IsHitTestVisible = false,
+            RenderTransform = _flowRotate,
+        };
+        var accent = new SolidColorBrush(Color.FromRgb(56, 189, 248));
+        for (var deg = 0.0; deg < 360.0; deg += 90.0)
+            AddArcArrow(layer, deg, accent, len: 7.5, halfW: 5.0);
+        return layer;
+    }
+
+    /// <summary>輪が実行中(HITL一時停止中を除く)のときだけ、矢印を時計回りに回し続ける。</summary>
+    private void UpdateFlowAnimation()
+    {
+        var shouldAnimate = _flowMotionCanvas is not null
+            && _viewModel.IsGroupRunningOrWaiting
+            && !_viewModel.HasPendingApproval;
+        if (_flowMotionCanvas is not null)
+            _flowMotionCanvas.Visibility = shouldAnimate ? Visibility.Visible : Visibility.Collapsed;
+
+        if (shouldAnimate == _isFlowAnimating) return;
+        _isFlowAnimating = shouldAnimate;
+        if (shouldAnimate)
+        {
+            var anim = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(5))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+            };
+            _flowRotate.BeginAnimation(RotateTransform.AngleProperty, anim);
+        }
+        else
+        {
+            _flowRotate.BeginAnimation(RotateTransform.AngleProperty, null);
         }
     }
 
@@ -195,7 +325,7 @@ public partial class ScheduleCycleWindow : Window
     }
 
     /// <summary>円弧の中間点に時計回りの進行方向を示す矢じりを置く。</summary>
-    private static void AddArcArrow(Canvas canvas, double angleDeg, Brush fill)
+    private static void AddArcArrow(Canvas canvas, double angleDeg, Brush fill, double len = 5.5, double halfW = 4.0)
     {
         var rad = angleDeg * Math.PI / 180.0;
         var cx = ScheduleCycleViewModel.Center + ScheduleCycleViewModel.Radius * Math.Cos(rad);
@@ -207,8 +337,6 @@ public partial class ScheduleCycleWindow : Window
         var rx = Math.Cos(rad);
         var ry = Math.Sin(rad);
 
-        const double len = 5.5;
-        const double halfW = 4.0;
         var tip = new Point(cx + tx * len, cy + ty * len);
         var left = new Point(cx - tx * len * 0.6 + rx * halfW, cy - ty * len * 0.6 + ry * halfW);
         var right = new Point(cx - tx * len * 0.6 - rx * halfW, cy - ty * len * 0.6 - ry * halfW);

@@ -21,13 +21,15 @@ public enum TimelineDotStatus
 /// <param name="Time">表示する時刻</param>
 /// <param name="Status">状態</param>
 /// <param name="Note">補足(エラー理由など)</param>
+/// <param name="LogPath">会議ログファイルのパス(履歴・HITL用)</param>
 public sealed record TimelineDot(
     string JobId,
     string JobName,
     string GroupName,
     DateTime Time,
     TimelineDotStatus Status,
-    string Note = "")
+    string Note = "",
+    string? LogPath = null)
 {
     /// <summary>0:00〜24:00 の中での位置(0.0〜1.0)。</summary>
     public double Ratio => Math.Clamp(Time.TimeOfDay.TotalMinutes / 1440.0, 0.0, 1.0);
@@ -63,6 +65,7 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
 {
     private readonly ScheduleViewModel _schedule;
     private readonly Func<DateTime> _clock;
+    private DateTime? _selectedDate;
     private double _nowRatio;
     private string _nowText = "";
     private double? _scrubRatio;
@@ -79,7 +82,16 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
         Refresh();
     }
 
-    /// <summary>今日1日の●一覧(時刻昇順)。</summary>
+    /// <summary>現在表示している日付(0:00基準)。</summary>
+    public DateTime DisplayDate => (_selectedDate ?? _clock()).Date;
+
+    /// <summary>今日を表示中ならtrue。</summary>
+    public bool IsToday => DisplayDate == _clock().Date;
+
+    /// <summary>翌日(今日方向)へ進めるならtrue。</summary>
+    public bool CanMoveNext => DisplayDate < _clock().Date;
+
+    /// <summary>表示対象日の●一覧(時刻昇順)。</summary>
     public ObservableCollection<TimelineDot> Dots { get; } = new();
 
     /// <summary>現在時刻の位置(0.0〜1.0)。</summary>
@@ -116,6 +128,29 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
         private set => Set(ref _scrubText, value);
     }
 
+    /// <summary>表示日付を前後に移動する(今日より未来には進めない)。</summary>
+    /// <param name="delta">日数差(-1で前日、+1で翌日)</param>
+    public void MoveDay(int delta)
+    {
+        var today = _clock().Date;
+        var next = DisplayDate.AddDays(delta);
+        if (next >= today)
+            _selectedDate = null;
+        else
+            _selectedDate = next;
+        ClearScrub();
+        Refresh();
+    }
+
+    /// <summary>表示日付を今日に戻す。</summary>
+    public void ResetToToday()
+    {
+        if (_selectedDate is null) return;
+        _selectedDate = null;
+        ClearScrub();
+        Refresh();
+    }
+
     /// <summary>時間線を指定比率(0.0〜1.0)へ動かし、その時刻と最も近い予定を案内文にする。</summary>
     /// <param name="ratio">0.0(00:00)〜1.0(24:00)の比率</param>
     public void ScrubTo(double ratio)
@@ -124,13 +159,14 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
         ScrubRatio = clamped;
         var minutes = (int)Math.Round(clamped * 1440.0);
         if (minutes >= 1440) minutes = 1439;
-        var target = _clock().Date.AddMinutes(minutes);
+        var target = DisplayDate.AddMinutes(minutes);
         var nearest = Dots
             .OrderBy(d => Math.Abs((d.Time - target).TotalMinutes))
             .FirstOrDefault();
+        var timePrefix = IsToday ? $"{target:HH:mm}" : $"{target:MM/dd HH:mm}";
         ScrubText = nearest is not null && Math.Abs((nearest.Time - target).TotalMinutes) <= 45
-            ? $"{target:HH:mm} | {nearest.Time:HH:mm} {nearest.JobName} ({nearest.StatusLabel})"
-            : $"{target:HH:mm}";
+            ? $"{timePrefix} | {nearest.Time:HH:mm} {nearest.JobName} ({nearest.StatusLabel})"
+            : timePrefix;
     }
 
     /// <summary>プレビュー線の操作を終えて、通常表示に戻す。</summary>
@@ -140,12 +176,13 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
         ScrubText = "";
     }
 
-    /// <summary>今日の●一覧と現在時刻の位置を作り直す。</summary>
+    /// <summary>表示対象日の●一覧と現在時刻の位置を作り直す。</summary>
     public void Refresh()
     {
         var now = _clock();
-        var today = now.Date;
-        var tomorrow = today.AddDays(1);
+        var targetDate = DisplayDate;
+        var nextDate = targetDate.AddDays(1);
+        var isToday = targetDate == now.Date;
         NowRatio = Math.Clamp(now.TimeOfDay.TotalMinutes / 1440.0, 0.0, 1.0);
         NowText = now.ToString("HH:mm");
 
@@ -153,11 +190,11 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
         var dots = new List<TimelineDot>();
         var coveredKeys = new HashSet<string>();
 
-        // 1. 今日すでに実行された履歴(完了・エラー・見送り)
+        // 1. 対象日に実行された履歴(完了・エラー・見送り)
         foreach (var h in _schedule.History)
         {
             var t = h.ScheduledAt;
-            if (t < today || t >= tomorrow) continue;
+            if (t < targetDate || t >= nextDate) continue;
             var group = itemsById.TryGetValue(h.JobId, out var item) ? item.GroupDisplayName : "";
             var status = h.Result switch
             {
@@ -165,7 +202,7 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
                 ScheduleRunRecord.Error => TimelineDotStatus.Error,
                 _ => TimelineDotStatus.Skipped,
             };
-            dots.Add(new TimelineDot(h.JobId, h.JobName, group, t, status, h.Note));
+            dots.Add(new TimelineDot(h.JobId, h.JobName, group, t, status, h.Note, h.LogPath));
             coveredKeys.Add(DotKey(h.JobId, t));
         }
 
@@ -173,7 +210,7 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
         foreach (var item in _schedule.Items.Where(i => i.IsRunning))
         {
             var started = _schedule.GetRunningStartedAt(item.Job.Id) ?? now;
-            if (started < today || started >= tomorrow) continue;
+            if (started < targetDate || started >= nextDate) continue;
             dots.Add(new TimelineDot(item.Job.Id, item.Name, item.GroupDisplayName, started, TimelineDotStatus.Running));
             coveredKeys.Add(DotKey(item.Job.Id, started));
         }
@@ -181,25 +218,52 @@ public sealed class ScheduleTimelineViewModel : ViewModelBase
         // 3. HITL 確認待ちの予約
         foreach (var approval in _schedule.WaitingApprovals)
         {
-            if (approval.CompletedAt < today || approval.CompletedAt >= tomorrow) continue;
+            if (approval.CompletedAt < targetDate || approval.CompletedAt >= nextDate) continue;
             var name = itemsById.TryGetValue(approval.JobId, out var item) ? item.Name : approval.JobId;
             var group = item is not null ? item.GroupDisplayName : "";
-            dots.Add(new TimelineDot(approval.JobId, name, group, approval.CompletedAt, TimelineDotStatus.WaitingApproval, "承認待ち"));
+            dots.Add(new TimelineDot(approval.JobId, name, group, approval.CompletedAt, TimelineDotStatus.WaitingApproval, "承認待ち", approval.LogPath));
         }
 
-        // 4. 今日の残り予定(cron＋連鎖でセットされた1回限り予約。有効判定はGetScheduledTimesForDay側でグループ設定も加味する)
-        foreach (var item in _schedule.Items)
+        // 4. 今日の残り予定(今日表示のときだけ出す。過去日に未実行予定は出さない)
+        if (isToday)
         {
-            foreach (var scheduled in _schedule.GetScheduledTimesForDay(item.Job, today))
+            foreach (var item in _schedule.Items)
             {
-                if (coveredKeys.Contains(DotKey(item.Job.Id, scheduled))) continue;
-                dots.Add(new TimelineDot(item.Job.Id, item.Name, item.GroupDisplayName, scheduled, TimelineDotStatus.Scheduled));
+                foreach (var scheduled in _schedule.GetScheduledTimesForDay(item.Job, targetDate))
+                {
+                    if (coveredKeys.Contains(DotKey(item.Job.Id, scheduled))) continue;
+                    dots.Add(new TimelineDot(item.Job.Id, item.Name, item.GroupDisplayName, scheduled, TimelineDotStatus.Scheduled));
+                }
             }
         }
 
         Dots.Clear();
         foreach (var dot in dots.OrderBy(d => d.Time)) Dots.Add(dot);
+        Raise(nameof(DisplayDate));
+        Raise(nameof(IsToday));
+        Raise(nameof(CanMoveNext));
     }
+
+    /// <summary>指定した比率(0.0〜1.0)の近くにある●を距離順ですべて返す。</summary>
+    /// <param name="ratio">横軸の位置(0.0〜1.0)</param>
+    /// <param name="maxDelta">許容する最大距離</param>
+    public IReadOnlyList<TimelineDot> FindNearbyDots(double ratio, double maxDelta = 0.025)
+    {
+        var clamped = Math.Clamp(ratio, 0.0, 1.0);
+        return Dots
+            .Select(d => (Dot: d, Dist: Math.Abs(d.Ratio - clamped)))
+            .Where(x => x.Dist <= maxDelta)
+            .OrderBy(x => x.Dist)
+            .ThenBy(x => x.Dot.Time)
+            .Select(x => x.Dot)
+            .ToList();
+    }
+
+    /// <summary>指定した比率(0.0〜1.0)の近くにある●を返す(見つからなければnull)。</summary>
+    /// <param name="ratio">横軸の位置(0.0〜1.0)</param>
+    /// <param name="maxDelta">許容する最大距離</param>
+    public TimelineDot? FindNearestDot(double ratio, double maxDelta = 0.025)
+        => FindNearbyDots(ratio, maxDelta).FirstOrDefault();
 
     private static string DotKey(string jobId, DateTime time) => $"{jobId}|{time:yyyyMMddHHmm}";
 }

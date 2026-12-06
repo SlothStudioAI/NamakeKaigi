@@ -1046,6 +1046,9 @@ public class UsageAndMeetingStoreTests
         Assert.Equal("conv-123", claude2.Calls[0].ConversationId);
         Assert.DoesNotContain("最初の質問です", claude2.Calls[0].Prompt); // 既読位置も引き継がれている
         Assert.Contains("続きの質問です", claude2.Calls[0].Prompt);
+
+        var updated = Assert.Single(MeetingStore.ListMeetings(dir.Path));
+        Assert.Contains("続きの質問です", updated.Title); // 一覧の見出しは最後のユーザー発言になる
     }
 
     [Fact]

@@ -100,7 +100,14 @@
                         <DataTemplate>
                             <Border Padding="10,7" Margin="0,2" CornerRadius="8"
                                     Background="{DynamicResource PanelInsetBrush}"
-                                    BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1">
+                                    BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1"
+                                    ContextMenuOpening="OnItemContextMenuOpening">
+                                <Border.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem Header="この会議を一覧から隠す（引き継ぎ済みにする）" Click="OnHideMeeting"/>
+                                        <MenuItem Header="一覧に戻す（引き継ぎ済みを解除）" Click="OnUnhideMeeting"/>
+                                    </ContextMenu>
+                                </Border.ContextMenu>
                                 <DockPanel>
                                     <Border DockPanel.Dock="Right" Background="{DynamicResource MenuItemHighlightBrush}"
                                             CornerRadius="8" Padding="8,2" VerticalAlignment="Center" Margin="8,0,0,0">

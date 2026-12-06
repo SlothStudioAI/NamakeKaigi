@@ -388,6 +388,10 @@ public sealed class ScheduleViewModel : ViewModelBase
     public string? GetPendingApprovalLogPath(string jobId) =>
         _runner.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId)?.LogPath;
 
+    /// <summary>実行中の予約のAI応答を中断する。</summary>
+    /// <param name="jobId">中断する予約の識別名</param>
+    public bool CancelRunningJob(string jobId) => _rooms.CancelRunningJob(jobId);
+
     /// <summary>汎用状況報告・検収窓口テンプレートが登録済みならtrue。</summary>
     public bool HasGenericIntakeTemplate => _file.Jobs.Any(j => j.Id == GenericIntakeJobId);
 

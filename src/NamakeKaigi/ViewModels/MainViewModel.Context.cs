@@ -88,11 +88,14 @@ public sealed partial class MainViewModel
         {
             var currentLevels = CaptureMemberLevels();
             var oldFolder = Path.GetDirectoryName(_session.LogPath);
-            var summary = await _summaryService!.SummarizeAsync(entries, _summarySettings, RoomTitle);
+            var (summary, summaryAgentId) = await _summaryService!.SummarizeWithAgentAsync(entries, _summarySettings, RoomTitle);
             var nextTitle = await NextHandoverRoomTitleAsync(RoomTitle);
             _readAloud.Stop();
             var nextSession = _summarySessionFactory!(summary);
             SwitchSession(nextSession, reopened: false, nextRoomTitle: nextTitle, inheritedLevels: currentLevels);
+            ShowHandoverPreview(summary, entries, summaryAgentId);
+            _session.PersistInitialState();
+            RaiseLogPathChanged();
             MeetingStore.MarkHandedOver(oldFolder);
         }
         catch (Exception ex)
@@ -124,13 +127,16 @@ public sealed partial class MainViewModel
         var (summary, state) = await Task.Run(() =>
             (MeetingStore.ReadSummary(selected.FolderPath), MeetingStore.LoadState(selected.FolderPath)));
 
+        string? summaryAgentId = null;
         if (string.IsNullOrWhiteSpace(summary))
         {
             if (_summaryService is null || !_summarySettings.Enabled)
                 throw new InvalidOperationException("要約機能が無効のため、要約を新しく作成できません。");
 
             var title = string.IsNullOrWhiteSpace(selected.MeetingName) ? null : selected.MeetingName;
-            summary = await _summaryService.SummarizeAsync(state.Entries, _summarySettings, title);
+            var generated = await _summaryService.SummarizeWithAgentAsync(state.Entries, _summarySettings, title);
+            summary = generated.Text;
+            summaryAgentId = generated.AgentId;
             var summaryToSave = summary;
             await Task.Run(() => MeetingStore.SaveSummary(selected.FolderPath, summaryToSave));
         }
@@ -139,7 +145,64 @@ public sealed partial class MainViewModel
         _readAloud.Stop();
         var nextSession = _summarySessionFactory(summary);
         SwitchSession(nextSession, reopened: false, nextRoomTitle: nextTitle, inheritedLevels: state.Levels);
+        ShowHandoverPreview(summary, state.Entries, summaryAgentId);
+        _session.PersistInitialState();
+        RaiseLogPathChanged();
         MeetingStore.MarkHandedOver(selected.FolderPath);
+    }
+
+    /// <summary>引き継ぎ後の新画面に、引き継いだ要約と直前の最後の会話(末尾1往復)を見返し用として表示する。</summary>
+    private void ShowHandoverPreview(string? summary, IReadOnlyList<ChatEntry> previousEntries, string? summaryAgentId = null)
+    {
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            var summaryBody = $"📋 前の会議からの引き継ぎ要約\n\n{summary.Trim()}";
+            AddMessage(new MessageViewModel(ResolveSummarySpeaker(summaryAgentId), summaryBody, _clock(), isHandoverPreview: true));
+        }
+
+        foreach (var entry in ExtractLastExchange(previousEntries))
+        {
+            var speaker = Participants.Get(entry.SpeakerId);
+            AddMessage(new MessageViewModel(speaker, entry.Text, entry.Time, targetIds: entry.TargetIds, isHandoverPreview: true));
+        }
+    }
+
+    /// <summary>引き継ぎ要約の吹き出しに表示する発言者(要約担当AI)を解決する。</summary>
+    private Participant ResolveSummarySpeaker(string? summaryAgentId)
+    {
+        var targetId = !string.IsNullOrWhiteSpace(summaryAgentId)
+            ? summaryAgentId.Trim().ToLowerInvariant()
+            : null;
+
+        if (targetId is null)
+        {
+            var installedIds = Members
+                .Where(m => m.Participant.Id != Participants.UserId && m.IsInstalled)
+                .Select(m => m.Participant.Id)
+                .ToList();
+            targetId = MeetingSummaryService.ResolveAgentId(
+                _summarySettings.AgentId,
+                installedIds.Count > 0 ? installedIds : null);
+        }
+
+        return (targetId is not null
+                ? Participants.All.FirstOrDefault(p => p.Id == targetId)
+                : null)
+            ?? Participants.Claude;
+    }
+
+    /// <summary>会話ログから末尾1往復(最後のユーザー発言とそれ以降の返答群。ユーザー発言がなければ末尾2件)を抽出する。</summary>
+    internal static IReadOnlyList<ChatEntry> ExtractLastExchange(IReadOnlyList<ChatEntry> entries)
+    {
+        if (entries.Count == 0) return Array.Empty<ChatEntry>();
+
+        for (var i = entries.Count - 1; i >= 0; i--)
+        {
+            if (entries[i].SpeakerId == Participants.UserId)
+                return entries.Skip(i).ToList();
+        }
+
+        return entries.Skip(Math.Max(0, entries.Count - 2)).ToList();
     }
 
     private Dictionary<string, string> CaptureMemberLevels() =>

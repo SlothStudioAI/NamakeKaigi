@@ -35,6 +35,9 @@ public sealed record MeetingState
 
     /// <summary>別の新しい会議へ要約を引き継ぎ済みかどうか。</summary>
     public bool IsHandedOver { get; init; }
+
+    /// <summary>手動で「一覧に戻す」を行ったあと、自動判定で再び隠れないようにするか。</summary>
+    public bool SuppressAutoHandoverHide { get; init; }
 }
 
 /// <summary>「過去の会議を開く」一覧に出す1件分の要約。</summary>
@@ -42,7 +45,7 @@ public sealed record MeetingState
 /// <param name="FolderPath">会議フォルダのフルパス</param>
 /// <param name="LogPath">log.md のフルパス</param>
 /// <param name="StartedAt">開始日時</param>
-/// <param name="Title">最初の発言(見出し用)</param>
+/// <param name="Title">最後のユーザー発言(見出し用。なければ最後の発言)</param>
 /// <param name="MessageCount">発言数</param>
 /// <param name="HasConversationId">CLIの会話IDが保存されているか(なければlog.mdから再開)</param>
 /// <param name="IsScheduled">自動実行(スケジュール)で開かれた会議か</param>

@@ -28,6 +28,12 @@ public interface IChatSession
     /// <summary>過去の会議を開き直したときに復元されたAIごとの権限段階(新規会議や旧形式ならnull)。</summary>
     IReadOnlyDictionary<string, string>? RestoredLevels => null;
 
+    /// <summary>前の会議から引き継いだ要約(引き継ぎ会議のみ)。</summary>
+    string? InitialSummary => null;
+
+    /// <summary>引き継ぎ直後の要約などを即座に状態ファイルへ保存する。</summary>
+    void PersistInitialState() { }
+
     /// <summary>保存されている過去の会議一覧(新しい順)を返す。</summary>
     IReadOnlyList<SavedMeetingSummary> ListPastMeetings() => Array.Empty<SavedMeetingSummary>();
 

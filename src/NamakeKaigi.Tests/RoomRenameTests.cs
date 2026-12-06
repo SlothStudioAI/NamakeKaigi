@@ -333,4 +333,44 @@ public class RoomRenameTests : IDisposable
         Assert.True(new FileInfo(renamed).Length > 10_000);
         Assert.True(new FileInfo(editing).Length > 10_000);
     }
+
+    [Fact]
+    public void 新形式の会議フォルダで_log_mdが見出しなしでも_開き直すとフォルダ名から会議名を復元する()
+    {
+        var folder = Path.Combine(_session, "【開発】なまけ会議_20261206_2");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "log.md"), "# 会議ログ\n\n## ユーザー (17:27:10)\n\nテスト\n");
+
+        var reopened = new MarkdownLogWriter(folder, new DateTime(2026, 12, 6, 17, 24, 59), reopen: true);
+
+        Assert.Equal("【開発】なまけ会議_20261206_2", reopened.Title);
+    }
+
+    [Fact]
+    public void 新形式の会議フォルダで_log_mdがなくても_開き直すとフォルダ名から会議名付きでlog_mdを作る()
+    {
+        var folder = Path.Combine(_session, "【開発】なまけ会議_20261206_2");
+        Directory.CreateDirectory(folder);
+
+        var reopened = new MarkdownLogWriter(folder, new DateTime(2026, 12, 6, 17, 24, 59), reopen: true);
+
+        Assert.Equal("【開発】なまけ会議_20261206_2", reopened.Title);
+        Assert.Equal("【開発】なまけ会議_20261206_2", MarkdownLogWriter.ReadTitle(reopened.Path));
+    }
+
+    [Fact]
+    public void 引き継ぎ直後にPersistInitialStateを呼ぶと_log_mdに会議名が書かれ_開き直しても会議名が維持される()
+    {
+        var log = NewLog("【開発】なまけ会議_20261206_2");
+        var agent = new FakeAgent(Participants.ClaudeId, "クローディ", (_, _, _) => new AgentReply("ok", "c1"));
+        var session = new ChatSession(new[] { agent }, log, 4000, initialSummary: "引き継ぎ要約");
+
+        session.PersistInitialState();
+
+        Assert.True(File.Exists(log.Path));
+        Assert.Equal("【開発】なまけ会議_20261206_2", MarkdownLogWriter.ReadTitle(log.Path));
+
+        var reopened = new MarkdownLogWriter(log.FolderPath, new DateTime(2026, 10, 31, 14, 15, 0), reopen: true);
+        Assert.Equal("【開発】なまけ会議_20261206_2", reopened.Title);
+    }
 }

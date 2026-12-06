@@ -12,6 +12,8 @@ public partial class App : Application
     private System.Windows.Threading.DispatcherTimer? _scheduleTimer;
     private Services.Remote.RemoteServer? _remote;
     private CancellationTokenSource? _backgroundCts;
+    private ViewModels.MeetingRooms? _rooms;
+    private string? _openRoomsPath;
 
     /// <summary>二重起動の判定に使う名前(ユーザーのセッションの中だけで有効)。</summary>
     private const string SingleInstanceName = "Local\\NamakeKaigi_SingleInstance";
@@ -53,15 +55,29 @@ public partial class App : Application
         }
     }
 
-    /// <summary>アプリを閉じるときに、リモートのサーバーも止める。</summary>
+    /// <summary>アプリを閉じるときに、開いていたタブ状態の保存とリモートのサーバー停止を行う。</summary>
     /// <param name="e">終了の情報</param>
     protected override void OnExit(ExitEventArgs e)
     {
+        SaveOpenRoomsState();
         _backgroundCts?.Cancel();
         _backgroundCts?.Dispose();
         if (_remote is not null) _remote.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
         _singleInstance?.Dispose();
         base.OnExit(e);
+    }
+
+    private void SaveOpenRoomsState()
+    {
+        if (_rooms is null || string.IsNullOrWhiteSpace(_openRoomsPath)) return;
+        try
+        {
+            OpenRoomsStore.Save(_openRoomsPath, OpenRoomsStore.Capture(_rooms));
+        }
+        catch
+        {
+            // 終了時の保存失敗で終了処理を止めない
+        }
     }
 
     /// <summary>時刻を見て、来ている予約を実行する。予約の失敗でアプリが落ちないよう、例外は画面の知らせにする。</summary>
@@ -120,7 +136,8 @@ public partial class App : Application
     {
         base.OnStartup(e);
         // 二重起動の防止: すでに起動していれば、その窓を前に出して、この2つ目は終わる(開発用に、起動引数で許せる)
-        if (!SingleInstance.AllowsMultiple(e.Args))
+        var allowMultiple = SingleInstance.AllowsMultiple(e.Args);
+        if (!allowMultiple)
         {
             _singleInstance = SingleInstance.TryAcquire(SingleInstanceName);
             if (!_singleInstance.IsFirst)
@@ -222,6 +239,13 @@ public partial class App : Application
                         SettingsLoader.SaveDefaultParticipants(settingsPath, ids);
                     }),
                 settings.MaxRooms);
+            _rooms = rooms;
+            IReadOnlyList<string> skippedFolders = Array.Empty<string>();
+            if (!allowMultiple)
+            {
+                _openRoomsPath = Path.Combine(settings.MeetingsDir, "open_rooms.json");
+                skippedFolders = OpenRoomsStore.Restore(rooms, OpenRoomsStore.Load(_openRoomsPath));
+            }
             var rosterSettings = settings.Roster ?? new Models.RosterSettings();
             var window = new MainWindow
             {
@@ -231,7 +255,13 @@ public partial class App : Application
                 LoadLocations = () => SettingsLoader.LoadPaths(defaultsPath, settingsPath),
                 SaveLocations = paths => SettingsLoader.SavePaths(defaultsPath, settingsPath, paths),
             };
-            rooms.CurrentChanged += room => window.DataContext = room;
+            rooms.CurrentChanged += room =>
+            {
+                window.DataContext = room;
+                SaveOpenRoomsState();
+            };
+            rooms.TabItems.CollectionChanged += (_, _) => SaveOpenRoomsState();
+            window.Closing += (_, _) => SaveOpenRoomsState();
             // 予約(定期実行)は、保存ファイルの場所が設定されているときだけ使う。時刻は、保存ファイルの間隔で見に行く
             if (!string.IsNullOrWhiteSpace(settings.ScheduleFile))
             {
@@ -245,6 +275,16 @@ public partial class App : Application
                 _scheduleTimer.Start();
             }
             window.Show();
+            if (skippedFolders.Count > 0)
+            {
+                MessageBox.Show(
+                    window,
+                    "前回開いていた会議フォルダの一部が見つからなかったため、復元をスキップしました。\n\n" +
+                    string.Join("\n", skippedFolders),
+                    "ナマケ会議",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
             if (installedAis.Count > 0 && string.IsNullOrWhiteSpace(settings.WorkDir))
             {
                 MessageBox.Show(

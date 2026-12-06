@@ -11,7 +11,7 @@ public partial class PastMeetingsWindow : Window
     /// <summary>初期状態で一覧に表示する最大件数。</summary>
     public const int DefaultDisplayLimit = 20;
 
-    private readonly IReadOnlyList<SavedMeetingSummary> _allMeetings;
+    private List<SavedMeetingSummary> _allMeetings;
     private readonly Action<SavedMeetingSummary> _onSelected;
     private readonly Func<SavedMeetingSummary, Task>? _onOpenWithSummary;
     private readonly bool _canSummarize;
@@ -30,7 +30,7 @@ public partial class PastMeetingsWindow : Window
         Func<SavedMeetingSummary, Task>? onOpenWithSummary = null,
         bool canSummarize = true)
     {
-        _allMeetings = meetings;
+        _allMeetings = meetings.ToList();
         _onSelected = onSelected;
         _onOpenWithSummary = onOpenWithSummary;
         _canSummarize = canSummarize;
@@ -177,5 +177,28 @@ public partial class PastMeetingsWindow : Window
     private void OnCancel(object sender, RoutedEventArgs e)
     {
         if (!_isBusy) DialogResult = false;
+    }
+
+    private void OnItemContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: SavedMeetingSummary item, ContextMenu: { } menu }) return;
+        if (menu.Items.Count < 2) return;
+        if (menu.Items[0] is MenuItem hideItem)
+            hideItem.Visibility = item.IsHandedOver ? Visibility.Collapsed : Visibility.Visible;
+        if (menu.Items[1] is MenuItem unhideItem)
+            unhideItem.Visibility = item.IsHandedOver ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnHideMeeting(object sender, RoutedEventArgs e) => SetSelectedHandedOver(sender, true);
+
+    private void OnUnhideMeeting(object sender, RoutedEventArgs e) => SetSelectedHandedOver(sender, false);
+
+    private void SetSelectedHandedOver(object sender, bool handedOver)
+    {
+        if (_isBusy || sender is not MenuItem { DataContext: SavedMeetingSummary item }) return;
+        Services.MeetingStore.SetHandedOver(item.FolderPath, handedOver);
+        var idx = _allMeetings.FindIndex(m => string.Equals(m.FolderPath, item.FolderPath, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) _allMeetings[idx] = _allMeetings[idx] with { IsHandedOver = handedOver };
+        ApplyFilter();
     }
 }

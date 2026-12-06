@@ -1,0 +1,94 @@
+<Window x:Class="NamakeKaigi.Views.ScheduleDotDetailWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="自動実行の詳細" Width="640" Height="520" MinWidth="460" MinHeight="360"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource MainBackgroundBrush}"
+        FontFamily="Yu Gothic UI, Segoe UI, Meiryo" FontSize="13.5"
+        Icon="pack://application:,,,/NamakeKaigi;component/Assets/namake_icon.png">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Resources/ControlStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- ヘッダー: 予約名・グループ名・時刻・状態 -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <DockPanel>
+                <Border DockPanel.Dock="Right" Padding="10,3" CornerRadius="10" VerticalAlignment="Center"
+                        Background="{DynamicResource PanelInsetBrush}"
+                        BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1">
+                    <TextBlock x:Name="StatusBadgeText" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimaryBrush}"/>
+                </Border>
+                <TextBlock x:Name="TitleText" FontSize="17" FontWeight="Bold" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource TextPrimaryBrush}"/>
+            </DockPanel>
+            <TextBlock x:Name="MetaText" FontSize="12" Margin="0,4,0,0"
+                       Foreground="{DynamicResource TextMutedBrush}"/>
+        </StackPanel>
+
+        <!-- 本文: 会話ログ・メッセージ表示 -->
+        <Border Grid.Row="1" Background="{DynamicResource PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="8">
+            <Grid>
+                <ListBox x:Name="MessagesList" BorderThickness="0" Background="Transparent"
+                         HorizontalContentAlignment="Stretch"
+                         ScrollViewer.CanContentScroll="False"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border Padding="10,8" Margin="0,3" CornerRadius="8"
+                                    Background="{DynamicResource PanelInsetBrush}"
+                                    BorderBrush="{DynamicResource InputBorderBrush}" BorderThickness="1">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,3">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding TimeText}" FontSize="11"
+                                                   Foreground="{DynamicResource TextMutedBrush}"/>
+                                        <TextBlock Text="{Binding SpeakerName}" FontSize="12" FontWeight="Bold"
+                                                   Foreground="{DynamicResource AccentGreenBrush}"/>
+                                    </DockPanel>
+                                    <TextBox Text="{Binding Body, Mode=OneWay}" IsReadOnly="True"
+                                             TextWrapping="Wrap" BorderThickness="0" Background="Transparent"
+                                             ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             Foreground="{DynamicResource TextPrimaryBrush}" Padding="0"/>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="EmptyHintText" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           TextWrapping="Wrap" Margin="16"
+                           Foreground="{DynamicResource TextMutedBrush}" Visibility="Collapsed"/>
+            </Grid>
+        </Border>
+
+        <!-- フッター: HITL承認・中断・ループ設定・閉じる -->
+        <DockPanel Grid.Row="2" Margin="0,12,0,0">
+            <Button DockPanel.Dock="Left" Content="ループ設定を開く" Click="OnOpenCycle"
+                    Style="{StaticResource ThemedButton}" Padding="12,7"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="CancelRunButton" Content="■ 中断" Click="OnCancelRun"
+                        Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="14,7"
+                        Foreground="White" Background="{DynamicResource DangerTextBrush}" BorderThickness="0"/>
+                <Button x:Name="StopHitlButton" Content="✕ この輪を停止" Click="OnStopHitl"
+                        Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="14,7"/>
+                <Button x:Name="ApproveHitlButton" Content="▶ 承認して次へ" Click="OnApproveHitl"
+                        Style="{StaticResource PrimaryButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="16,7"/>
+                <Button Content="閉じる" Click="OnClose" Style="{StaticResource ThemedButton}" Padding="16,7"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

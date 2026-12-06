@@ -255,9 +255,9 @@ public sealed partial class MainViewModel
         message.ApplyAppearance(Appearance);
         message.ApplyPresence(IsPresent);
         message.SpeakEnabled = _readAloud.Enabled;
-        var wasEmpty = Messages.Count == 0;
+        var wasStarted = HasConversationStarted;
         _lists.Insert(message);
-        if (wasEmpty) RefreshPresenceLock(); // 最初の発言で、参加者の選び直しを締め切る
+        if (!wasStarted && HasConversationStarted) RefreshPresenceLock(); // 最初の実発言で、参加者の選び直しを締め切る
     }
 
     /// <summary>吹き出しを、すべての一覧から外す。</summary>

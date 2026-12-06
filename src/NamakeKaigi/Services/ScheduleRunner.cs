@@ -194,7 +194,7 @@ public sealed class ScheduleRunner
 
         if (grpCfg?.Steps is { Count: > 0 } steps)
         {
-            if (steps.All(s => !s.RequireApproval)) return;
+            if (steps.Where(s => s.Enabled).All(s => !s.RequireApproval)) return;
             var idx = stepIndex >= 0 && stepIndex < steps.Count
                 ? stepIndex
                 : steps.ToList().FindIndex(s => s.JobId == job.Id);
@@ -209,7 +209,15 @@ public sealed class ScheduleRunner
                 return;
             }
 
-            var nextIdx = (idx + 1) % steps.Count;
+            // スキップ(Enabled=false)の工程を飛ばして、次の有効な工程を探す
+            var nextIdx = -1;
+            for (var offset = 1; offset <= steps.Count; offset++)
+            {
+                var cand = (idx + offset) % steps.Count;
+                if (steps[cand].Enabled) { nextIdx = cand; break; }
+            }
+            if (nextIdx < 0) return;
+
             var nextStep = steps[nextIdx];
             var nextJob = _jobs.FirstOrDefault(j => j.Id == nextStep.JobId);
             if (nextJob is null || (!grpCfg.Enabled && !manualChain)) return;

@@ -43,14 +43,16 @@ public sealed class GroupFlowStepViewModel : ViewModelBase
     private int _order;
     private int _delayMinutes;
     private bool _requireApproval;
+    private bool _enabled;
 
     /// <summary>流れの1行を作る。</summary>
-    public GroupFlowStepViewModel(ScheduledJob job, int order, Action onChanged, int? delayMinutes = null, bool? requireApproval = null)
+    public GroupFlowStepViewModel(ScheduledJob job, int order, Action onChanged, int? delayMinutes = null, bool? requireApproval = null, bool? enabled = null)
     {
         Job = job;
         _order = order;
         _delayMinutes = Math.Max(0, delayMinutes ?? job.DelayMinutes);
         _requireApproval = requireApproval ?? job.RequireApproval;
+        _enabled = enabled ?? true;
         _onChanged = onChanged;
     }
 
@@ -88,6 +90,16 @@ public sealed class GroupFlowStepViewModel : ViewModelBase
         set
         {
             if (Set(ref _requireApproval, value)) _onChanged();
+        }
+    }
+
+    /// <summary>この工程を実行対象にするならtrue(falseなら今回スキップ)。</summary>
+    public bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            if (Set(ref _enabled, value)) _onChanged();
         }
     }
 }
@@ -168,6 +180,7 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
     private readonly Func<DateTime> _clock;
     private readonly Action? _activateMainWindow;
     private readonly Func<string, int, bool>? _confirmDeleteGroup;
+    private readonly Action<string>? _openApprovalDetail;
     private readonly HashSet<string> _draftGroups = new();
     private string _selectedGroup = "";
     private string _newGroupName = "";
@@ -193,12 +206,14 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
     /// <param name="clock">現在時刻を返す関数</param>
     /// <param name="activateMainWindow">メイン画面(会議室)を前面に出す処理</param>
     /// <param name="confirmDeleteGroup">グループ削除時の確認コールバック(名前, 工程数)</param>
-    public ScheduleCycleViewModel(ScheduleViewModel schedule, Func<DateTime> clock, Action? activateMainWindow = null, Func<string, int, bool>? confirmDeleteGroup = null)
+    /// <param name="openApprovalDetail">承認待ちの詳細ウィンドウを開くコールバック(JobId)</param>
+    public ScheduleCycleViewModel(ScheduleViewModel schedule, Func<DateTime> clock, Action? activateMainWindow = null, Func<string, int, bool>? confirmDeleteGroup = null, Action<string>? openApprovalDetail = null)
     {
         _schedule = schedule;
         _clock = clock;
         _activateMainWindow = activateMainWindow;
         _confirmDeleteGroup = confirmDeleteGroup;
+        _openApprovalDetail = openApprovalDetail;
         ApproveCommand = new RelayCommand(ApprovePending, () => _pendingApprovalJobId is not null);
         RejectCommand = new RelayCommand(RejectPending, () => _pendingApprovalJobId is not null);
         OpenApprovalRoomCommand = new RelayCommand(OpenApprovalRoom, CanOpenApprovalRoom);
@@ -508,11 +523,18 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
     /// <summary>流れビルダー上で工程を1つ上または下へ移動する。</summary>
     public void MoveStep(GroupFlowStepViewModel step, int delta)
     {
+        var idx = FlowSteps.IndexOf(step);
+        if (idx < 0) return;
+        MoveStepTo(step, idx + delta);
+    }
+
+    /// <summary>流れビルダー上で工程を指定位置へ移動する(ドラッグ並び替え用)。</summary>
+    public void MoveStepTo(GroupFlowStepViewModel step, int targetIndex)
+    {
         if (!CanEditFlow) return;
         var idx = FlowSteps.IndexOf(step);
-        var nextIdx = idx + delta;
-        if (idx < 0 || nextIdx < 0 || nextIdx >= FlowSteps.Count) return;
-        FlowSteps.Move(idx, nextIdx);
+        if (idx < 0 || targetIndex < 0 || targetIndex >= FlowSteps.Count || idx == targetIndex) return;
+        FlowSteps.Move(idx, targetIndex);
         RenumberSteps();
         OnFlowDraftChanged();
     }
@@ -606,7 +628,7 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
             {
                 var st = cfg.Steps[i];
                 if (byId.TryGetValue(st.JobId, out var it))
-                    FlowSteps.Add(new GroupFlowStepViewModel(it.Job, FlowSteps.Count + 1, OnFlowDraftChanged, st.DelayMinutes, st.RequireApproval));
+                    FlowSteps.Add(new GroupFlowStepViewModel(it.Job, FlowSteps.Count + 1, OnFlowDraftChanged, st.DelayMinutes, st.RequireApproval, st.Enabled));
             }
         }
         else
@@ -676,8 +698,10 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
 
     private void ValidateFlowDraft()
     {
-        if (CanConfigureGroup && FlowSteps.Count > 0 && FlowSteps.All(s => !s.RequireApproval))
-            FlowValidationError = "グループ(輪)には、1か所以上「⏸ 人の確認(HITL)を待つ」を入れてください。";
+        if (CanConfigureGroup && FlowSteps.Count > 0 && FlowSteps.All(s => !s.Enabled))
+            FlowValidationError = "有効な工程が1つもありません。少なくとも1つは「実行する」をオンにしてください。";
+        else if (CanConfigureGroup && FlowSteps.Any(s => s.Enabled) && FlowSteps.Where(s => s.Enabled).All(s => !s.RequireApproval))
+            FlowValidationError = "有効な工程の中に、1か所以上「⏸ 人の確認(HITL)を待つ」を入れてください。";
         else
             FlowValidationError = "";
     }
@@ -699,7 +723,7 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
 
         // 工程レシピ(同じタスクが複数回登場しても順番通りすべて保持)
         var recipeSteps = FlowSteps
-            .Select(s => new ScheduleGroupStep(s.JobId, s.DelayMinutes, s.RequireApproval))
+            .Select(s => new ScheduleGroupStep(s.JobId, s.DelayMinutes, s.RequireApproval, s.Enabled))
             .ToList();
 
         // 各タスク側にもグループ名と最初の連鎖情報を記録(同一IDは1回のみupdatedに入れる)
@@ -771,10 +795,12 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
             {
                 var waiting = item?.IsWaitingApproval == true;
                 var groupEnabled = _schedule.IsGroupEnabled(_selectedGroup);
-                var userStatus = waiting ? CycleNodeStatus.WaitingApproval
+                var userStatus = !step.Enabled ? CycleNodeStatus.Disabled
+                    : waiting ? CycleNodeStatus.WaitingApproval
                     : !groupEnabled ? CycleNodeStatus.Disabled
                     : CycleNodeStatus.Scheduled;
-                var userStatusText = waiting ? "⏸ 確認待ち(HITL)" : "⏸ 人の確認ポイント";
+                var userStatusText = !step.Enabled ? "⏭ スキップ"
+                    : waiting ? "⏸ 確認待ち(HITL)" : "⏸ 人の確認ポイント";
                 var userHint = nextId is null ? "確認後 終了" : $"承認後 {step.DelayMinutes}分";
                 Nodes.Add(new CycleNodeViewModel
                 {
@@ -796,8 +822,10 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
             }
             else
             {
-                var (status, text) = item is not null ? ResolveStatus(item, now) : (CycleNodeStatus.Scheduled, "");
-                if (item?.IsWaitingApproval == true)
+                var (status, text) = !step.Enabled
+                    ? (CycleNodeStatus.Disabled, "⏭ スキップ")
+                    : item is not null ? ResolveStatus(item, now) : (CycleNodeStatus.Scheduled, "");
+                if (step.Enabled && item?.IsWaitingApproval == true)
                 {
                     // HITL確認待ちは直後の「人の確認」ノードで強調表示するため、タスク側は完了表示にする
                     status = CycleNodeStatus.Completed;
@@ -970,6 +998,11 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
     private void OpenApprovalRoom()
     {
         if (_pendingApprovalJobId is null) return;
+        if (_openApprovalDetail is not null)
+        {
+            _openApprovalDetail(_pendingApprovalJobId);
+            return;
+        }
         if (_schedule.OpenApprovalRoom(_pendingApprovalJobId))
         {
             _activateMainWindow?.Invoke();
@@ -1014,32 +1047,37 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
         _ = _schedule.RunNowAsync(_selectedNode.Job);
     }
 
-    private ScheduleItemViewModel? ResolveGroupStartItem()
+    private (ScheduleItemViewModel? Item, int StepIndex) ResolveGroupStartStep()
     {
-        var startId = !string.IsNullOrEmpty(_groupStartJobId) ? _groupStartJobId : FlowSteps.FirstOrDefault()?.JobId;
-        return startId is null ? null : _schedule.Items.FirstOrDefault(i => i.Job.Id == startId);
+        var idx = !string.IsNullOrEmpty(_groupStartJobId)
+            ? FlowSteps.ToList().FindIndex(s => s.JobId == _groupStartJobId && s.Enabled)
+            : -1;
+        if (idx < 0)
+            idx = FlowSteps.ToList().FindIndex(s => s.Enabled);
+        if (idx < 0) return (null, -1);
+        var id = FlowSteps[idx].JobId;
+        return (_schedule.Items.FirstOrDefault(i => i.Job.Id == id), idx);
     }
 
     private bool CanRunGroupNow()
     {
-        var item = ResolveGroupStartItem();
+        var (item, _) = ResolveGroupStartStep();
         return CanConfigureGroup
             && !_hasUnsavedChanges
             && item is not null
             && !item.IsRunning
             && !IsGroupRunningOrWaiting
-            && FlowSteps.Count > 0
-            && FlowSteps.Any(s => s.RequireApproval);
+            && FlowSteps.Any(s => s.Enabled)
+            && FlowSteps.Where(s => s.Enabled).Any(s => s.RequireApproval);
     }
 
     private void RunGroupNow()
     {
         if (!CanRunGroupNow()) return;
-        var item = ResolveGroupStartItem();
-        if (item is null) return;
-        var startIdx = FlowSteps.ToList().FindIndex(s => s.JobId == item.Job.Id);
-        if (startIdx < 0) startIdx = 0;
-        _ = _schedule.RunGroupAsync(item.Job, _selectedGroup, startIdx, FlowSteps.Count);
+        var (item, startIdx) = ResolveGroupStartStep();
+        if (item is null || startIdx < 0) return;
+        var enabledCount = FlowSteps.Count(s => s.Enabled);
+        _ = _schedule.RunGroupAsync(item.Job, _selectedGroup, startIdx, enabledCount);
     }
 
     private void EmergencyStopGroup()

@@ -36,6 +36,22 @@ public sealed class MeetingSummaryService
         string? title = null,
         CancellationToken ct = default)
     {
+        var (text, _) = await SummarizeWithAgentAsync(entries, settings, title, ct);
+        return text;
+    }
+
+    /// <summary>会議の発言一覧から要約テキストと実際に使用したAIの識別名を返す。</summary>
+    /// <param name="entries">会議の発言一覧</param>
+    /// <param name="settings">要約設定</param>
+    /// <param name="title">会議のタイトル(あれば)</param>
+    /// <param name="ct">キャンセル</param>
+    /// <returns>生成された要約(Markdown)と使用したAIの識別名</returns>
+    public async Task<(string Text, string AgentId)> SummarizeWithAgentAsync(
+        IReadOnlyList<ChatEntry> entries,
+        SummarySettings settings,
+        string? title = null,
+        CancellationToken ct = default)
+    {
         if (!settings.Enabled)
             throw new InvalidOperationException("会議の要約機能が無効になっています。設定画面から有効にしてください。");
         if (entries.Count == 0)
@@ -52,7 +68,7 @@ public sealed class MeetingSummaryService
             var text = reply.Text?.Trim() ?? "";
             if (text.Length == 0)
                 throw new InvalidOperationException("AIから空の要約が返されました。");
-            return text;
+            return (text, settings.AgentId!.Trim().ToLowerInvariant());
         }
 
         var hadAgent = false;
@@ -73,7 +89,7 @@ public sealed class MeetingSummaryService
             {
                 var reply = await agent.AskAsync(prompt, conversationId: null, onUpdate: null, ct);
                 var text = reply.Text?.Trim() ?? "";
-                if (text.Length > 0) return text;
+                if (text.Length > 0) return (text, candidateId);
                 lastError = new InvalidOperationException("AIから空の要約が返されました。");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)

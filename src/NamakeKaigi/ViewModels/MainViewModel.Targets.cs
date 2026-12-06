@@ -72,14 +72,20 @@ public sealed partial class MainViewModel
     public IReadOnlyList<MemberViewModel> AddableMembers =>
         Members.Where(m => m.CanChoosePresence && m.IsInstalled && !m.IsInRoom).ToList();
 
+    /// <summary>引き継ぎプレビューを除き、実際の会話が1件でも始まっているか。</summary>
+    public bool HasConversationStarted => Messages.Any(m => !m.IsHandoverPreview);
+
+    /// <summary>前の会議からの引き継ぎ要約プレビューを表示しているか。</summary>
+    public bool HasHandoverPreview => Messages.Any(m => m.IsHandoverPreview);
+
     /// <summary>「＋ メンバー追加」ボタンを有効にするか(会議開始前かつ追加候補があり、上限未満のとき)。</summary>
-    public bool CanAddMember => Messages.Count == 0 && AddableMembers.Count > 0 && PresentAiIds().Count < MaxMeetingAis;
+    public bool CanAddMember => !HasConversationStarted && AddableMembers.Count > 0 && PresentAiIds().Count < MaxMeetingAis;
 
     /// <summary>「＋ メンバー追加」から選ばれたメンバーを現在の会議室に加える。</summary>
     /// <param name="id">追加するAIの識別名</param>
     public void AddMemberToRoom(string id)
     {
-        if (Messages.Count > 0 || PresentAiIds().Count >= MaxMeetingAis) return;
+        if (HasConversationStarted || PresentAiIds().Count >= MaxMeetingAis) return;
         var member = Members.FirstOrDefault(m => m.Participant.Id == id);
         if (member is null || !member.IsInstalled || member.IsInRoom) return;
         member.IsInRoom = true;
@@ -142,7 +148,7 @@ public sealed partial class MainViewModel
         Raise(nameof(DefaultChappy));
         Raise(nameof(DefaultAgyClaude));
         _onDefaultParticipantsChanged?.Invoke(_defaultParticipants);
-        if (Messages.Count == 0) ApplyPresence(_defaultParticipants);
+        if (!HasConversationStarted) ApplyPresence(_defaultParticipants);
     }
 
     /// <summary>参加者を一度にそろえる(新しい会議の始め・過去の会議の開き直し)。会議への知らせは出さない。</summary>
@@ -168,12 +174,12 @@ public sealed partial class MainViewModel
     /// <summary>画面で「参加する」が変えられたとき。最後の1人と、会議が始まったあとは外せない(元に戻す)。</summary>
     private void OnPresenceChosen(string id, bool present)
     {
-        if (!present && (PresentAiIds().Count == 0 || Messages.Count > 0))
+        if (!present && (PresentAiIds().Count == 0 || HasConversationStarted))
         {
             Member(id).SetPresentSilently(true);
             return;
         }
-        if (present && Messages.Count > 0)
+        if (present && HasConversationStarted)
         {
             Member(id).SetPresentSilently(false);
             return;
@@ -222,7 +228,7 @@ public sealed partial class MainViewModel
     /// <summary>「参加する」の欄を、変えてよいか(会議が始まったあと・最後の1人は変えられない)と、その説明に合わせる。</summary>
     private void RefreshPresenceLock()
     {
-        var started = Messages.Count > 0;
+        var started = HasConversationStarted;
         var presentCount = PresentAiIds().Count;
         foreach (var m in Members.Where(m => m.CanChoosePresence))
         {

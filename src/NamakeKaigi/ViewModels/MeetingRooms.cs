@@ -33,11 +33,15 @@ public sealed class MeetingRooms : ViewModelBase
         AddRoomCommand = new RelayCommand(AddRoom, () => CanAddRoom);
         _current = Attach(createRoom());
         Items.Add(_current);
+        SyncTabItems();
         RefreshCurrentMarks();
     }
 
-    /// <summary>開いている部屋(タブの並び順)。</summary>
+    /// <summary>開いているすべての部屋(自動実行の裏部屋を含む)。</summary>
     public ObservableCollection<MainViewModel> Items { get; } = new();
+
+    /// <summary>会議室タブバーに表示する部屋(自動実行の裏部屋を除いた人間用の会議室)。</summary>
+    public ObservableCollection<MainViewModel> TabItems { get; } = new();
 
     /// <summary>いま画面に映している部屋。</summary>
     public MainViewModel Current => _current;
@@ -51,8 +55,8 @@ public sealed class MeetingRooms : ViewModelBase
     /// <summary>手動の部屋を増やせるか(手動部屋の数が上限に達していなければtrue)。</summary>
     public bool CanAddRoom => Items.Count(r => !r.IsScheduledRoom) < _maxRooms;
 
-    /// <summary>部屋を閉じられるか(最後の1部屋は閉じない)。</summary>
-    public bool CanCloseRoom => Items.Count > 1;
+    /// <summary>部屋を閉じられるか(タブバー上の最後の1部屋は閉じない)。</summary>
+    public bool CanCloseRoom => TabItems.Count > 1;
 
     /// <summary>新しい部屋を開いて、そこへ移る(上限なら何もしない)。</summary>
     public void AddRoom()
@@ -61,8 +65,46 @@ public sealed class MeetingRooms : ViewModelBase
         var room = Attach(_createRoom());
         room.RoomTitle = NextTitle();
         Items.Add(room);
+        SyncTabItems();
         NotifyCountChanged();
         Select(room);
+    }
+
+    /// <summary>
+    /// 過去の会議を開く先の部屋を用意する。
+    /// すでに同じ会議が開かれていればそのタブへ切り替え、今の部屋が未使用ならそのまま使い、会話済みなら新しいタブを追加する。
+    /// </summary>
+    /// <param name="folderPath">開く過去の会議フォルダ</param>
+    /// <param name="checkAlreadyOpen">すでに開かれているタブを優先して切り替えるならtrue(要約引き継ぎで新会議を作るときはfalse)</param>
+    public (MainViewModel? Room, bool AlreadyOpen, bool BlockedByLimit, bool AddedNewTab) PrepareRoomForPastMeeting(
+        string? folderPath,
+        bool checkAlreadyOpen = true)
+    {
+        if (checkAlreadyOpen && !string.IsNullOrWhiteSpace(folderPath))
+        {
+            var normalized = System.IO.Path.GetFullPath(folderPath.TrimEnd('\\', '/'));
+            var existing = TabItems.FirstOrDefault(r =>
+            {
+                if (string.IsNullOrWhiteSpace(r.LogPath)) return false;
+                var dir = System.IO.Path.GetDirectoryName(r.LogPath);
+                return !string.IsNullOrWhiteSpace(dir)
+                    && string.Equals(System.IO.Path.GetFullPath(dir.TrimEnd('\\', '/')), normalized, StringComparison.OrdinalIgnoreCase);
+            });
+            if (existing is not null)
+            {
+                Select(existing);
+                return (existing, true, false, false);
+            }
+        }
+
+        if (!_current.HasConversationStarted)
+            return (_current, false, false, false);
+
+        if (!CanAddRoom)
+            return (null, false, true, false);
+
+        AddRoom();
+        return (_current, false, false, true);
     }
 
     /// <summary>
@@ -139,11 +181,25 @@ public sealed class MeetingRooms : ViewModelBase
     /// <returns>該当する部屋を見つけて切り替えたらtrue</returns>
     public bool SelectByLogPath(string? logPath)
     {
-        if (string.IsNullOrWhiteSpace(logPath)) return false;
-        var room = Items.FirstOrDefault(r => string.Equals(r.LogPath, logPath, StringComparison.OrdinalIgnoreCase));
+        var room = FindByLogPath(logPath);
         if (room is null) return false;
         Select(room);
         return true;
+    }
+
+    /// <summary>指定した予約を実行中の会議室があれば返す(なければnull)。</summary>
+    /// <param name="jobId">予約の識別名</param>
+    public MainViewModel? FindRunningRoom(string jobId)
+    {
+        lock (_runningJobRooms) return _runningJobRooms.TryGetValue(jobId, out var room) ? room : null;
+    }
+
+    /// <summary>指定したログパスの会議室が開いていれば返す(なければnull)。</summary>
+    /// <param name="logPath">会議室のログファイルパス</param>
+    public MainViewModel? FindByLogPath(string? logPath)
+    {
+        if (string.IsNullOrWhiteSpace(logPath)) return null;
+        return Items.FirstOrDefault(r => string.Equals(r.LogPath, logPath, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>指定した予約を実行中の会議室があれば、そのAI応答を即座に中断する。</summary>
@@ -180,23 +236,50 @@ public sealed class MeetingRooms : ViewModelBase
         var to = Items.IndexOf(target);
         if (from < 0 || to < 0 || from == to) return;
         Items.Move(from, to);
+        SyncTabItems();
     }
 
-    /// <summary>その部屋を閉じる(返答待ちを止め、裏のCLIを終わらせる)。最後の1部屋は閉じない。</summary>
+    /// <summary>その部屋を閉じる(返答待ちを止め、裏のCLIを終わらせる)。タブバー上の最後の1部屋は閉じない。</summary>
     /// <param name="room">閉じる部屋</param>
     public void Close(MainViewModel room)
     {
-        if (!CanCloseRoom || !Items.Contains(room)) return;
+        var canClose = room.IsScheduledRoom ? Items.Count > 1 : CanCloseRoom;
+        if (!canClose || !Items.Contains(room)) return;
         var index = Items.IndexOf(room);
+        var tabIndex = TabItems.IndexOf(room);
         var wasCurrent = ReferenceEquals(room, _current);
         room.CloseRoom();
         Items.Remove(room);
+        SyncTabItems();
         room.PropertyChanged -= OnRoomPropertyChanged;
         room.AppearanceUpdated -= OnAppearanceUpdated;
         room.SummaryUpdated -= OnSummaryUpdated;
         room.Rooms = null;
         NotifyCountChanged();
-        if (wasCurrent) Select(Items[Math.Min(index, Items.Count - 1)]);
+        if (wasCurrent)
+        {
+            var next = !room.IsScheduledRoom && TabItems.Count > 0
+                ? TabItems[Math.Min(Math.Max(0, tabIndex), TabItems.Count - 1)]
+                : Items[Math.Min(index, Items.Count - 1)];
+            Select(next);
+        }
+    }
+
+    /// <summary>人間用の会議室タブ一覧(TabItems)を Items と同期する。</summary>
+    private void SyncTabItems()
+    {
+        var desired = Items.Where(r => !r.IsScheduledRoom).ToList();
+        for (var i = TabItems.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(TabItems[i])) TabItems.RemoveAt(i);
+        }
+        for (var i = 0; i < desired.Count; i++)
+        {
+            if (i < TabItems.Count && ReferenceEquals(TabItems[i], desired[i])) continue;
+            var existing = TabItems.IndexOf(desired[i]);
+            if (existing >= 0) TabItems.Move(existing, i);
+            else TabItems.Insert(i, desired[i]);
+        }
     }
 
     /// <summary>部屋を一覧につなぐ(部屋が一覧を参照できるようにし、テーマ・表示名の変更を見張る)。</summary>

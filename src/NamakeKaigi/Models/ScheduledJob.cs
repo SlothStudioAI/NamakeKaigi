@@ -21,7 +21,8 @@ public sealed record ScheduledJob(string Id, string Name, string Cron, string Ag
 /// <param name="JobId">動かす予約(タスク部品)の識別名</param>
 /// <param name="DelayMinutes">この工程が終わってから次へ進むまでの待機分数</param>
 /// <param name="RequireApproval">完了後に人の確認(HITL)を待つならtrue</param>
-public sealed record ScheduleGroupStep(string JobId, int DelayMinutes = 0, bool RequireApproval = false);
+/// <param name="Enabled">この工程を実行対象にするならtrue(falseなら今回スキップ)</param>
+public sealed record ScheduleGroupStep(string JobId, int DelayMinutes = 0, bool RequireApproval = false, bool Enabled = true);
 
 /// <summary>グループ単位の自動実行設定(開始時刻・開始タスク・ON/OFF・工程の輪のレシピ)。</summary>
 /// <param name="Name">グループ名</param>

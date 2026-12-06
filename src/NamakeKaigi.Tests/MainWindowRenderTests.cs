@@ -544,5 +544,31 @@ public class MainWindowRenderTests
             extentHeight: 1360, extentHeightChange: 60);
         Assert.True(pinned3);
         Assert.True(scroll3);
+
+        // 中身の高さが一時的に縮んだ(extentHeightChange < 0)ことによるオフセット減少では追従を切らない
+        var (pinned4, scroll4) = MainWindow.UpdateScrollFollowState(
+            isPinned: true,
+            verticalOffset: 780, verticalChange: -20,
+            viewportHeight: 500, viewportHeightChange: 0,
+            extentHeight: 1340, extentHeightChange: -20);
+        Assert.True(pinned4);
+        Assert.False(scroll4);
+    }
+
+    [Fact]
+    public void ScheduleDotDetailWindowはControlStylesを含め例外なく生成できる()
+    {
+        using var dir = new TempDir();
+        var rooms = new MeetingRooms(() => new MainViewModel(() => new FakeSession()), maxRooms: 2);
+        var schedule = new ScheduleViewModel(rooms, new ScheduleStore(Path.Combine(dir.Path, "schedule.json")), () => DateTime.Now);
+        var dot = new TimelineDot("job1", "テスト予約", "テストグループ", DateTime.Now, TimelineDotStatus.Scheduled);
+
+        UiThread.Run(() =>
+        {
+            var win = new ScheduleDotDetailWindow(dot, schedule, rooms, () => { });
+            var root = (FrameworkElement)win.Content;
+            root.Measure(new Size(640, 520));
+            win.Close();
+        });
     }
 }

@@ -101,7 +101,7 @@
                 </Style>
             </Border.Style>
             <DockPanel LastChildFill="False" Margin="8,4,8,0">
-                <ItemsControl DockPanel.Dock="Left" ItemsSource="{Binding Rooms.Items}">
+                <ItemsControl DockPanel.Dock="Left" ItemsSource="{Binding Rooms.TabItems}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <views:BrowserTabPanel ReservedTrailingWidth="42"/>
@@ -118,12 +118,15 @@
                                 <Border.Style>
                                     <Style TargetType="Border">
                                         <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="BorderBrush" Value="Transparent"/>
+                                        <Setter Property="BorderThickness" Value="1,3,1,0"/>
                                         <Style.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter Property="Background" Value="{DynamicResource SidebarHoverBrush}"/>
                                             </Trigger>
                                             <DataTrigger Binding="{Binding IsCurrentRoom}" Value="True">
                                                 <Setter Property="Background" Value="{DynamicResource MainBackgroundBrush}"/>
+                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentGreenBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -164,12 +167,15 @@
                                             ToolTip="ダブルクリックで、この部屋の名前を変えます">
                                         <Button.Style>
                                             <Style TargetType="Button" BasedOn="{StaticResource RoomTabTitleButton}">
+                                                <Setter Property="Opacity" Value="0.72"/>
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding IsRenamingRoom}" Value="True">
                                                         <Setter Property="Visibility" Value="Collapsed"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsCurrentRoom}" Value="True">
                                                         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                                                        <Setter Property="FontWeight" Value="Bold"/>
+                                                        <Setter Property="Opacity" Value="1"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -512,7 +518,76 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <!-- タイムラインは入力欄の最下部へ移動したため、ここは空 -->
+                <!-- 上部: 左に1日タイムライン、右に自動実行窓口(実行中・複数HITL確認待ち・ループ設定)を2列で配置 -->
+                <Grid x:Name="AutoRunHeaderGrid" Grid.Row="0" Visibility="Collapsed" Margin="12,10,28,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 左列: 1日の自動実行予定タイムライン(日付送り対応) -->
+                    <Border x:Name="TimelineDrawerBorder" Grid.Column="0"
+                            Padding="10,4,10,4" CornerRadius="8"
+                            Background="{DynamicResource SidebarBackgroundBrush}"
+                            BorderBrush="{DynamicResource TitleBarBorderBrush}" BorderThickness="1">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+                                <Button x:Name="TimelinePrevDayButton" Content="◀" Click="OnTimelinePrevDay"
+                                        Style="{StaticResource ThemedButton}" Padding="5,2" Margin="0,0,2,0" FontSize="10.5"
+                                        BorderThickness="0" ToolTip="前日の自動実行履歴を表示します"/>
+                                <Button x:Name="TimelineNextDayButton" Content="▶" Click="OnTimelineNextDay"
+                                        Style="{StaticResource ThemedButton}" Padding="5,2" FontSize="10.5"
+                                        BorderThickness="0" ToolTip="翌日(今日方向)のタイムラインへ進みます"/>
+                            </StackPanel>
+                            <TextBlock x:Name="TimelineStatusText" DockPanel.Dock="Left" Width="150"
+                                       VerticalAlignment="Center" Margin="0,0,8,0"
+                                       FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TitleBarTextBrush}"/>
+                            <Grid Height="28" VerticalAlignment="Center">
+                                <Canvas x:Name="TimelineCanvas" ClipToBounds="True" Background="Transparent" Cursor="Hand"
+                                        MouseMove="OnTimelineMouseMove"
+                                        MouseLeave="OnTimelineMouseLeave"
+                                        MouseLeftButtonDown="OnTimelineMouseDown"
+                                        MouseLeftButtonUp="OnTimelineMouseUp"
+                                        SizeChanged="OnTimelineSizeChanged"
+                                        ToolTip="●クリックで会話・詳細(重なった場合は一覧選択) / 空白クリックでループ設定を開きます"/>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 右列: 自動実行・HITL 窓口パネル(複数件対応) -->
+                    <Border x:Name="AutoRunDeskBorder" Grid.Column="1" Margin="8,0,0,0" Padding="10,4" CornerRadius="8"
+                            Background="{DynamicResource SidebarBackgroundBrush}"
+                            BorderBrush="{DynamicResource TitleBarBorderBrush}" BorderThickness="1">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="AutoRunPrevButton" Content="◀" Click="OnAutoRunPrev"
+                                    Style="{StaticResource ThemedButton}" Visibility="Collapsed" Padding="5,2" Margin="0,0,4,0" FontSize="10.5"
+                                    BorderThickness="0" ToolTip="前の実行中・承認待ちへ切り替え"/>
+                            <TextBlock x:Name="AutoRunDeskStatusText" VerticalAlignment="Center" MaxWidth="200"
+                                       TextTrimming="CharacterEllipsis" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TitleBarTextBrush}" Text="自動実行: 待機中"/>
+                            <Button x:Name="AutoRunNextButton" Content="▶" Click="OnAutoRunNext"
+                                    Style="{StaticResource ThemedButton}" Visibility="Collapsed" Padding="5,2" Margin="4,0,0,0" FontSize="10.5"
+                                    BorderThickness="0" ToolTip="次の実行中・承認待ちへ切り替え"/>
+                            <Button x:Name="AutoRunDetailButton" Content="詳細" Click="OnAutoRunDetail"
+                                    Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="8,0,0,0" Padding="8,3" FontSize="11"
+                                    ToolTip="会話ログと状態の詳細を別ウィンドウで開きます"/>
+                            <Button x:Name="AutoRunApproveButton" Content="▶ 承認" Click="OnAutoRunApprove"
+                                    Style="{StaticResource PrimaryButton}" Visibility="Collapsed" Margin="6,0,0,0" Padding="8,3" FontSize="11"
+                                    ToolTip="承認して次の工程へ進みます"/>
+                            <Button x:Name="AutoRunStopButton" Content="✕ 停止" Click="OnAutoRunStop"
+                                    Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="4,0,0,0" Padding="8,3" FontSize="11"
+                                    ToolTip="この輪を停止します"/>
+                            <Button x:Name="AutoRunCancelButton" Content="■ 中断" Click="OnAutoRunCancel"
+                                    Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="6,0,0,0" Padding="8,3" FontSize="11"
+                                    Background="{DynamicResource DangerTextBrush}" Foreground="White" BorderThickness="0"
+                                    ToolTip="実行中のAI応答を中断します"/>
+                            <Button x:Name="LoopRunButton" Content="ループ設定" Click="OnOpenScheduleCycle"
+                                    Style="{StaticResource ThemedButton}" Margin="8,0,0,0" Padding="10,3" FontSize="11.5"
+                                    ToolTip="グループ別のループ設定・確認待ち(HITL)画面を開きます"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
 
                 <!-- 見出し(1行): 左の列を畳むボタン、会議室の名前、ログ・フォルダを開くボタン、作業フォルダの札、画面の切り替え
                      パスは長いので、ボタンに乗せたときの説明に出す -->
@@ -908,34 +983,6 @@
                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}"
                                     Margin="8,0,0,0" MinHeight="48" Padding="16,0"
                                     ToolTip="実行中のAIの返答を停止(キャンセル)します"/>
-
-                            <!-- 入力欄の下: 発言枠と幅を揃えた1行タイムライン ＋ 右ボタン列と同じ幅の「ループ設定」ボタン -->
-                            <Border x:Name="TimelineDrawerBorder" Grid.Row="1" Grid.Column="0" Visibility="Collapsed"
-                                    Margin="0,8,0,0" Padding="10,4,10,4" CornerRadius="8"
-                                    Background="{DynamicResource SidebarBackgroundBrush}"
-                                    BorderBrush="{DynamicResource TitleBarBorderBrush}" BorderThickness="1">
-                                <DockPanel>
-                                    <TextBlock x:Name="TimelineStatusText" DockPanel.Dock="Left" Width="165"
-                                               VerticalAlignment="Center" Margin="0,0,8,0"
-                                               FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource TitleBarTextBrush}"/>
-                                    <Grid Height="24" VerticalAlignment="Center">
-                                        <Canvas x:Name="TimelineCanvas" ClipToBounds="True" Background="Transparent" Cursor="Hand"
-                                                MouseMove="OnTimelineMouseMove"
-                                                MouseLeave="OnTimelineMouseLeave"
-                                                MouseLeftButtonDown="OnTimelineMouseDown"
-                                                MouseLeftButtonUp="OnTimelineMouseUp"
-                                                SizeChanged="OnTimelineSizeChanged"
-                                                ToolTip="マウスで時間確認 / クリックでループ設定画面を開きます"/>
-                                    </Grid>
-                                </DockPanel>
-                            </Border>
-                            <Button x:Name="LoopRunButton" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4"
-                                    Content="ループ設定" Click="OnOpenScheduleCycle" Visibility="Collapsed"
-                                    Style="{StaticResource PrimaryButton}" Background="{DynamicResource PanelInsetBrush}"
-                                    Foreground="{DynamicResource TextPrimaryBrush}"
-                                    Margin="8,8,0,0" Padding="12,4" FontSize="12"
-                                    ToolTip="グループ別のループ設定・確認待ち(HITL)画面を開きます"/>
                         </Grid>
                     </StackPanel>
                 </Border>

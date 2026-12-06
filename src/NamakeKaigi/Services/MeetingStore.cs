@@ -107,15 +107,15 @@ public static class MeetingStore
             .Where(dir => !string.Equals(Path.GetFileName(dir), ArchiveDirName, StringComparison.OrdinalIgnoreCase))
             .SelectMany(dir => IsMeetingFolder(dir) ? new[] { dir } : SafeSubDirs(dir).Where(IsMeetingFolder));
 
-        var items = new List<(SavedMeetingSummary Summary, bool HasInitialSummary)>();
+        var items = new List<(SavedMeetingSummary Summary, bool HasInitialSummary, bool SuppressAutoHandoverHide)>();
         foreach (var dir in candidates)
         {
             var state = LoadState(dir);
             if (state.Entries.Count == 0) continue; // 空の会議は一覧に出さない
 
-            var firstUser = state.Entries.FirstOrDefault(e => e.SpeakerId == Participants.UserId)?.Text
-                            ?? state.Entries[0].Text;
-            var oneLine = firstUser.Replace("\r", " ").Replace("\n", " ").Trim();
+            var lastUser = state.Entries.LastOrDefault(e => e.SpeakerId == Participants.UserId)?.Text
+                           ?? state.Entries[^1].Text;
+            var oneLine = lastUser.Replace("\r", " ").Replace("\n", " ").Trim();
             if (oneLine.Length > 42) oneLine = oneLine[..42] + "…";
 
             // 例: 20261031_173243/名簿づくり(古い形式は 20261025_013000)
@@ -134,7 +134,7 @@ public static class MeetingStore
                 isScheduled,
                 hasSummary,
                 state.IsHandedOver);
-            items.Add((summary, !string.IsNullOrWhiteSpace(state.InitialSummary)));
+            items.Add((summary, !string.IsNullOrWhiteSpace(state.InitialSummary), state.SuppressAutoHandoverHide));
         }
 
         // 新しい順に並べてから、引き継ぎ元になっている旧世代を判定する
@@ -145,15 +145,21 @@ public static class MeetingStore
 
         var handedOverBases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<SavedMeetingSummary>(ordered.Count);
-        foreach (var (item, hasInitialSummary) in ordered)
+        foreach (var (item, hasInitialSummary, suppressAutoHandoverHide) in ordered)
         {
             var baseName = ExtractBaseRoomName(item.MeetingName, out var hasDateSuffix);
             var isHandedOver = item.IsHandedOver
-                || (baseName.Length > 0 && handedOverBases.Contains(baseName));
+                || (!suppressAutoHandoverHide && baseName.Length > 0 && handedOverBases.Contains(baseName));
             result.Add(isHandedOver == item.IsHandedOver ? item : item with { IsHandedOver = true });
 
             if (hasInitialSummary && hasDateSuffix && baseName.Length > 0)
+            {
                 handedOverBases.Add(baseName);
+                // 例: 「なまけ会議」から「【開発】なまけ会議_20261205」へタグを付けて移行した場合も旧世代を隠す
+                var withoutTag = StripCategoryTag(baseName);
+                if (withoutTag.Length > 0 && !string.Equals(withoutTag, baseName, StringComparison.Ordinal))
+                    handedOverBases.Add(withoutTag);
+            }
         }
 
         return result;
@@ -161,14 +167,25 @@ public static class MeetingStore
 
     /// <summary>会議を「別の新しい会議へ要約を引き継ぎ済み」として記録する。</summary>
     /// <param name="folderPath">元の会議フォルダのパス</param>
-    public static void MarkHandedOver(string? folderPath)
+    public static void MarkHandedOver(string? folderPath) => SetHandedOver(folderPath, true);
+
+    /// <summary>会議の引き継ぎ済みフラグを変更する(一覧から隠す / 一覧に戻す用)。</summary>
+    /// <param name="folderPath">会議フォルダのパス</param>
+    /// <param name="isHandedOver">隠すならtrue、一覧に戻すならfalse</param>
+    public static void SetHandedOver(string? folderPath, bool isHandedOver)
     {
         if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath)) return;
         var statePath = Path.Combine(folderPath, StateFileName);
         if (!File.Exists(statePath)) return;
         var state = LoadState(folderPath);
-        if (state.IsHandedOver) return;
-        SaveState(statePath, state with { IsHandedOver = true });
+        // 手動で一覧に戻した(false)場合は自動判定で再び隠れないよう抑止フラグを立てる
+        var suppressAutoHide = !isHandedOver;
+        if (state.IsHandedOver == isHandedOver && state.SuppressAutoHandoverHide == suppressAutoHide) return;
+        SaveState(statePath, state with
+        {
+            IsHandedOver = isHandedOver,
+            SuppressAutoHandoverHide = suppressAutoHide,
+        });
     }
 
     /// <summary>検索用に会議フォルダ内のテキスト(会議名・要約・ログ)をまとめて読み取る。</summary>
@@ -200,6 +217,10 @@ public static class MeetingStore
         hasDateSuffix = stripped.Length != trimmed.Length && stripped.Length > 0;
         return stripped.Length > 0 ? stripped : trimmed;
     }
+
+    /// <summary>部屋名先頭の【〇〇】分類タグを取り除いた名前を返す。</summary>
+    private static string StripCategoryTag(string roomName) =>
+        System.Text.RegularExpressions.Regex.Replace(roomName, @"^【[^】]+】\s*", "").Trim();
 
     /// <summary>その会議が自動実行(スケジュール)によるものかを判定する。</summary>
     /// <param name="folderPath">会議フォルダのパス</param>

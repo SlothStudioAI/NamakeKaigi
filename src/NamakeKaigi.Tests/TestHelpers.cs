@@ -217,6 +217,8 @@ internal sealed class FakeSession : IChatSession
 
     public IReadOnlyList<ChatEntry> RestoredEntries { get; init; } = Array.Empty<ChatEntry>();
 
+    public string? InitialSummary { get; init; }
+
     public IReadOnlyList<SavedMeetingSummary> PastMeetings { get; init; } = Array.Empty<SavedMeetingSummary>();
 
     public Func<string, IChatSession?>? OnOpenPastMeeting { get; init; }

@@ -25,6 +25,10 @@ public partial class MainWindow : Window
     private DispatcherTimer? _timelineTimer;
     private double? _timelineDownX;
     private bool _timelineDragged;
+    private System.Windows.Shapes.Line? _timelineScrubLine;
+    private int _autoRunDeskIndex;
+    private string? _autoRunDeskJobId;
+    private List<TimelineDot> _autoRunEntries = new();
     private RemoteQrWindow? _remoteQrWindow;
     private string? _remoteUrl;
 
@@ -236,8 +240,55 @@ public partial class MainWindow : Window
         var meetings = vm.ListPastMeetings();
         var dlg = new PastMeetingsWindow(
             meetings,
-            selected => vm.OpenPastMeeting(selected.FolderPath),
-            selected => vm.OpenPastMeetingWithSummaryAsync(selected),
+            selected =>
+            {
+                if (vm.Rooms is { } rooms)
+                {
+                    var (target, alreadyOpen, blocked, addedNewTab) = rooms.PrepareRoomForPastMeeting(selected.FolderPath, checkAlreadyOpen: true);
+                    if (blocked)
+                    {
+                        MessageBox.Show(this,
+                            "会議室タブが上限に達しているため開けません。\n不要なタブを閉じてからもう一度お試しください。",
+                            "ナマケ会議", MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
+                    if (alreadyOpen || target is null) return;
+                    if (!target.OpenPastMeeting(selected.FolderPath) && addedNewTab)
+                        rooms.Close(target);
+                }
+                else
+                {
+                    vm.OpenPastMeeting(selected.FolderPath);
+                }
+            },
+            async selected =>
+            {
+                if (vm.Rooms is { } rooms)
+                {
+                    var (target, _, blocked, addedNewTab) = rooms.PrepareRoomForPastMeeting(selected.FolderPath, checkAlreadyOpen: false);
+                    if (blocked)
+                    {
+                        MessageBox.Show(this,
+                            "会議室タブが上限に達しているため開けません。\n不要なタブを閉じてからもう一度お試しください。",
+                            "ナマケ会議", MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
+                    if (target is null) return;
+                    try
+                    {
+                        await target.OpenPastMeetingWithSummaryAsync(selected);
+                    }
+                    catch
+                    {
+                        if (addedNewTab) rooms.Close(target);
+                        throw;
+                    }
+                }
+                else
+                {
+                    await vm.OpenPastMeetingWithSummaryAsync(selected);
+                }
+            },
             canSummarize: vm.SummaryEnabled)
         {
             Owner = this,
@@ -299,7 +350,9 @@ public partial class MainWindow : Window
         while (current is not null)
         {
             if (current is System.Windows.Controls.Button btn) return btn.Command;
-            current = System.Windows.Media.VisualTreeHelper.GetParent(current);
+            current = current is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+                ? System.Windows.Media.VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
         }
         return null;
     }
@@ -399,14 +452,14 @@ public partial class MainWindow : Window
             _schedule = value;
             var vis = value is null ? Visibility.Collapsed : Visibility.Visible;
             ScheduleButton.Visibility = vis; // 予約の機能を使うときだけ、ボタンを出す
-            TimelineDrawerBorder.Visibility = vis;
-            LoopRunButton.Visibility = vis;
+            AutoRunHeaderGrid.Visibility = vis;
             if (value is not null)
             {
                 _timeline = new ScheduleTimelineViewModel(value, () => DateTime.Now);
                 value.TimelineChanged += OnScheduleTimelineChanged;
                 EnsureTimelineTimer();
                 RenderTimeline();
+                RefreshAutoRunDesk();
             }
             else
             {
@@ -428,15 +481,34 @@ public partial class MainWindow : Window
         {
             _timeline?.Refresh();
             RenderTimeline();
+            RefreshAutoRunDesk();
         };
         _timelineTimer.Start();
     }
 
-    private void OnScheduleTimelineChanged() => Dispatcher.InvokeAsync(RenderTimeline);
+    private void OnScheduleTimelineChanged() => Dispatcher.InvokeAsync(() =>
+    {
+        RenderTimeline();
+        RefreshAutoRunDesk();
+    });
 
     private void OnOpenScheduleCycle(object sender, RoutedEventArgs e) => OpenScheduleCycle();
 
     private void OnTimelineSizeChanged(object sender, SizeChangedEventArgs e) => RenderTimeline();
+
+    private void OnTimelinePrevDay(object sender, RoutedEventArgs e)
+    {
+        if (_timeline is null) return;
+        _timeline.MoveDay(-1);
+        RenderTimeline();
+    }
+
+    private void OnTimelineNextDay(object sender, RoutedEventArgs e)
+    {
+        if (_timeline is null) return;
+        _timeline.MoveDay(1);
+        RenderTimeline();
+    }
 
     private void OnTimelineMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -451,18 +523,231 @@ public partial class MainWindow : Window
         var (left, trackW) = TimelineTrackBounds(TimelineCanvas.ActualWidth);
         if (trackW <= 1) return;
         var x = e.GetPosition(TimelineCanvas).X;
-        if (_timelineDownX.HasValue && Math.Abs(x - _timelineDownX.Value) > 4) _timelineDragged = true;
-        _timeline.ScrubTo((x - left) / trackW);
-        RenderTimeline();
+        if (_timelineDownX.HasValue && Math.Abs(x - _timelineDownX.Value) > 8) _timelineDragged = true;
+        var ratio = (x - left) / trackW;
+        _timeline.ScrubTo(ratio);
+        UpdateTimelineScrubVisual(left, trackW, ratio);
     }
 
     private void OnTimelineMouseUp(object sender, MouseButtonEventArgs e)
     {
+        e.Handled = true;
         if (TimelineCanvas.IsMouseCaptured) TimelineCanvas.ReleaseMouseCapture();
         var clicked = _timelineDownX.HasValue && !_timelineDragged;
         _timelineDownX = null;
         _timelineDragged = false;
-        if (clicked) OpenScheduleCycle();
+        if (!clicked) return;
+
+        var (left, trackW) = TimelineTrackBounds(TimelineCanvas.ActualWidth);
+        if (trackW > 1 && _timeline is not null)
+        {
+            var ratio = (e.GetPosition(TimelineCanvas).X - left) / trackW;
+            var nearby = _timeline.FindNearbyDots(ratio, 0.03).ToList();
+            if (nearby.Count == 1)
+            {
+                OpenDotDetail(nearby[0]);
+                return;
+            }
+            if (nearby.Count > 1)
+            {
+                ShowNearbyDotsMenu(nearby);
+                return;
+            }
+        }
+        OpenScheduleCycle();
+    }
+
+    /// <summary>タイムライン上の近い時刻に複数の●が重なっているとき、選択メニューを表示する。</summary>
+    private void ShowNearbyDotsMenu(IReadOnlyList<TimelineDot> dots)
+    {
+        var menu = new ContextMenu
+        {
+            PlacementTarget = TimelineCanvas,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint,
+        };
+        foreach (var dot in dots.OrderBy(d => d.Time))
+        {
+            var item = new MenuItem { Header = $"{dot.Time:HH:mm}  {dot.JobName} ({dot.StatusLabel})" };
+            var targetDot = dot;
+            item.Click += (_, _) => OpenDotDetail(targetDot);
+            menu.Items.Add(item);
+        }
+        menu.Closed += (_, _) =>
+        {
+            _timeline?.ClearScrub();
+            RenderTimeline();
+        };
+        // MouseLeftButtonUp の完了後に開かないと、左クリックの開放処理で即閉じることがある
+        Dispatcher.InvokeAsync(() => menu.IsOpen = true, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    /// <summary>タイムライン上の●や自動実行窓口から詳細ウィンドウを別画面で開く。</summary>
+    private void OpenDotDetail(TimelineDot dot)
+    {
+        if (Schedule is null) return;
+        var rooms = (DataContext as MainViewModel)?.Rooms;
+        var win = new ScheduleDotDetailWindow(dot, Schedule, rooms, OpenScheduleCycle) { Owner = this };
+        win.Show();
+    }
+
+    /// <summary>ループ設定画面の承認待ち詳細ボタンから、該当ジョブの詳細ウィンドウを開く。</summary>
+    private void OpenApprovalDetailByJobId(string jobId)
+    {
+        if (Schedule is null) return;
+        var approval = Schedule.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId);
+        if (approval is null) return;
+        var item = Schedule.Items.FirstOrDefault(i => i.Job.Id == jobId);
+        var dot = new TimelineDot(
+            approval.JobId,
+            item?.Name ?? approval.JobId,
+            item?.GroupDisplayName ?? "",
+            approval.CompletedAt,
+            TimelineDotStatus.WaitingApproval,
+            "承認待ち",
+            approval.LogPath);
+        OpenDotDetail(dot);
+    }
+
+    /// <summary>タイムライン右横の「自動実行・HITL窓口」を最新の状態（複数件対応）に更新する。</summary>
+    private void RefreshAutoRunDesk()
+    {
+        if (Schedule is null) return;
+        var itemsById = Schedule.Items.ToDictionary(i => i.Job.Id, i => i);
+        var entries = new List<TimelineDot>();
+
+        // 1. 承認待ち(HITL)を最優先で並べる(複数グループ対応)
+        foreach (var approval in Schedule.WaitingApprovals)
+        {
+            var item = itemsById.TryGetValue(approval.JobId, out var found) ? found : null;
+            entries.Add(new TimelineDot(
+                approval.JobId,
+                item?.Name ?? approval.JobId,
+                item?.GroupDisplayName ?? "",
+                approval.CompletedAt,
+                TimelineDotStatus.WaitingApproval,
+                "承認待ち",
+                approval.LogPath));
+        }
+
+        // 2. いま実行中の予約を並べる
+        foreach (var item in Schedule.Items.Where(i => i.IsRunning))
+        {
+            var started = Schedule.GetRunningStartedAt(item.Job.Id) ?? DateTime.Now;
+            entries.Add(new TimelineDot(
+                item.Job.Id,
+                item.Name,
+                item.GroupDisplayName,
+                started,
+                TimelineDotStatus.Running));
+        }
+
+        _autoRunEntries = entries;
+        if (_autoRunEntries.Count == 0)
+        {
+            _autoRunDeskIndex = 0;
+            _autoRunDeskJobId = null;
+            var latest = _timeline?.Dots.LastOrDefault(d => d.Status is TimelineDotStatus.Completed or TimelineDotStatus.Error or TimelineDotStatus.Skipped);
+            AutoRunDeskStatusText.Text = latest is not null
+                ? $"前回: {latest.JobName} ({latest.StatusLabel})"
+                : "自動実行: 待機中";
+            AutoRunPrevButton.Visibility = Visibility.Collapsed;
+            AutoRunNextButton.Visibility = Visibility.Collapsed;
+            AutoRunDetailButton.Visibility = latest is not null ? Visibility.Visible : Visibility.Collapsed;
+            AutoRunApproveButton.Visibility = Visibility.Collapsed;
+            AutoRunStopButton.Visibility = Visibility.Collapsed;
+            AutoRunCancelButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _autoRunDeskIndex = ResolveAutoRunDeskIndex(_autoRunEntries, _autoRunDeskJobId, _autoRunDeskIndex);
+        var current = _autoRunEntries[_autoRunDeskIndex];
+        _autoRunDeskJobId = current.JobId;
+        var multi = _autoRunEntries.Count > 1;
+        var prefix = current.Status == TimelineDotStatus.WaitingApproval ? "⏸ 承認待ち" : "▶ 実行中";
+        var countLabel = multi ? $" ({_autoRunDeskIndex + 1}/{_autoRunEntries.Count})" : "";
+        AutoRunDeskStatusText.Text = $"{prefix}{countLabel}: {current.JobName}";
+        AutoRunDeskStatusText.ToolTip = current.ToolTipText;
+
+        AutoRunPrevButton.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+        AutoRunNextButton.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
+        AutoRunDetailButton.Visibility = Visibility.Visible;
+        var isWaiting = current.Status == TimelineDotStatus.WaitingApproval;
+        AutoRunApproveButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
+        AutoRunStopButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
+        AutoRunCancelButton.Visibility = current.Status == TimelineDotStatus.Running ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>一覧再構築後も選択中だったジョブIDを追従して表示インデックスを決める。</summary>
+    public static int ResolveAutoRunDeskIndex(
+        IReadOnlyList<TimelineDot> entries,
+        string? selectedJobId,
+        int fallbackIndex)
+    {
+        if (entries.Count == 0) return 0;
+        if (!string.IsNullOrWhiteSpace(selectedJobId))
+        {
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (string.Equals(entries[i].JobId, selectedJobId, StringComparison.Ordinal))
+                    return i;
+            }
+        }
+        return fallbackIndex >= 0 && fallbackIndex < entries.Count ? fallbackIndex : 0;
+    }
+
+    private TimelineDot? CurrentAutoRunEntry()
+    {
+        if (_autoRunEntries.Count > 0 && _autoRunDeskIndex < _autoRunEntries.Count)
+            return _autoRunEntries[_autoRunDeskIndex];
+        return _timeline?.Dots.LastOrDefault(d => d.Status is TimelineDotStatus.Completed or TimelineDotStatus.Error or TimelineDotStatus.Skipped);
+    }
+
+    private void OnAutoRunPrev(object sender, RoutedEventArgs e)
+    {
+        if (_autoRunEntries.Count <= 1) return;
+        _autoRunDeskIndex = (_autoRunDeskIndex - 1 + _autoRunEntries.Count) % _autoRunEntries.Count;
+        _autoRunDeskJobId = _autoRunEntries[_autoRunDeskIndex].JobId;
+        RefreshAutoRunDesk();
+    }
+
+    private void OnAutoRunNext(object sender, RoutedEventArgs e)
+    {
+        if (_autoRunEntries.Count <= 1) return;
+        _autoRunDeskIndex = (_autoRunDeskIndex + 1) % _autoRunEntries.Count;
+        _autoRunDeskJobId = _autoRunEntries[_autoRunDeskIndex].JobId;
+        RefreshAutoRunDesk();
+    }
+
+    private void OnAutoRunDetail(object sender, RoutedEventArgs e)
+    {
+        var entry = CurrentAutoRunEntry();
+        if (entry is not null) OpenDotDetail(entry);
+    }
+
+    private void OnAutoRunApprove(object sender, RoutedEventArgs e)
+    {
+        if (Schedule is null) return;
+        var entry = CurrentAutoRunEntry();
+        if (entry is null || entry.Status != TimelineDotStatus.WaitingApproval) return;
+        AutoRunApproveButton.IsEnabled = false;
+        try { Schedule.ApproveJob(entry.JobId); }
+        finally { AutoRunApproveButton.IsEnabled = true; }
+    }
+
+    private void OnAutoRunStop(object sender, RoutedEventArgs e)
+    {
+        if (Schedule is null) return;
+        var entry = CurrentAutoRunEntry();
+        if (entry is not null && entry.Status == TimelineDotStatus.WaitingApproval)
+            Schedule.RejectApproval(entry.JobId);
+    }
+
+    private void OnAutoRunCancel(object sender, RoutedEventArgs e)
+    {
+        if (Schedule is null) return;
+        var entry = CurrentAutoRunEntry();
+        if (entry is not null && entry.Status == TimelineDotStatus.Running)
+            Schedule.CancelRunningJob(entry.JobId);
     }
 
     private void OnTimelineMouseLeave(object sender, MouseEventArgs e)
@@ -488,14 +773,15 @@ public partial class MainWindow : Window
             {
                 if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                 Activate();
-            }) { Owner = this };
+            },
+            OpenApprovalDetailByJobId) { Owner = this };
         _scheduleCycleWindow.Closed += (_, _) => _scheduleCycleWindow = null;
         _scheduleCycleWindow.Show();
     }
 
     private static (double Left, double Width) TimelineTrackBounds(double totalWidth)
     {
-        const double pad = 8.0;
+        const double pad = 10.0;
         return (pad, Math.Max(10, totalWidth - pad * 2));
     }
 
@@ -507,7 +793,12 @@ public partial class MainWindow : Window
         var width = canvas.ActualWidth;
         var height = canvas.ActualHeight;
         canvas.Children.Clear();
-        var status = _timeline.IsScrubbing ? _timeline.ScrubText : $"自動実行予定 ({_timeline.NowText})";
+        TimelineNextDayButton.IsEnabled = _timeline.CanMoveNext;
+        var status = _timeline.IsScrubbing
+            ? _timeline.ScrubText
+            : _timeline.IsToday
+                ? $"自動実行予定 ({_timeline.NowText})"
+                : $"履歴 {_timeline.DisplayDate:MM/dd} ({_timeline.Dots.Count}件)";
         TimelineStatusText.Text = status;
         TimelineStatusText.ToolTip = status;
         if (width <= 20 || height <= 8) return;
@@ -527,41 +818,70 @@ public partial class MainWindow : Window
             });
         }
 
-        // 1本のメイン線と全グループの●
+        // 1本のメイン線と全グループの●(近い位置に重なる場合は上下に少し段をズラす)
         var ly = height / 2.0;
         canvas.Children.Add(new System.Windows.Shapes.Line { X1 = left, Y1 = ly, X2 = left + trackW, Y2 = ly, Stroke = trackBrush, StrokeThickness = 1.5 });
+        double? prevX = null;
+        var clusterStep = 0;
         foreach (var dot in _timeline.Dots)
-            DrawTimelineDot(canvas, dot, left, trackW, ly);
-
-        // 現在時刻の縦線
-        var nowX = left + Math.Clamp(_timeline.NowRatio * trackW, 0, trackW);
-        canvas.Children.Add(new System.Windows.Shapes.Line
         {
-            X1 = nowX, Y1 = 2, X2 = nowX, Y2 = height - 2,
-            Stroke = new SolidColorBrush(Color.FromRgb(248, 113, 113)),
-            StrokeThickness = 1.5,
-            IsHitTestVisible = false,
-        });
+            var cx = left + Math.Clamp(dot.Ratio * trackW, 6, trackW - 6);
+            if (prevX.HasValue && Math.Abs(cx - prevX.Value) < 11.0)
+                clusterStep = (clusterStep + 1) % 3;
+            else
+                clusterStep = 0;
+            var offsetY = clusterStep switch { 1 => -4.5, 2 => 4.5, _ => 0.0 };
+            DrawTimelineDot(canvas, dot, cx, ly + offsetY);
+            prevX = cx;
+        }
 
-        // ユーザーが動かしている時間線(プレビュー)
-        if (_timeline.ScrubRatio is double scrub)
+        // 現在時刻の縦線(今日表示のときのみ)
+        if (_timeline.IsToday)
         {
-            var sx = left + Math.Clamp(scrub * trackW, 0, trackW);
+            var nowX = left + Math.Clamp(_timeline.NowRatio * trackW, 0, trackW);
             canvas.Children.Add(new System.Windows.Shapes.Line
             {
-                X1 = sx, Y1 = 2, X2 = sx, Y2 = height - 2,
-                Stroke = new SolidColorBrush(Color.FromRgb(250, 204, 21)),
+                X1 = nowX, Y1 = 2, X2 = nowX, Y2 = height - 2,
+                Stroke = new SolidColorBrush(Color.FromRgb(248, 113, 113)),
                 StrokeThickness = 1.5,
-                StrokeDashArray = new DoubleCollection { 2, 2 },
                 IsHitTestVisible = false,
             });
         }
+
+        // ユーザーが動かしている時間線(プレビュー: MouseMove時にChildren.Clearせず座標だけ更新する)
+        var sx = left + Math.Clamp((_timeline.ScrubRatio ?? 0.0) * trackW, 0, trackW);
+        _timelineScrubLine = new System.Windows.Shapes.Line
+        {
+            X1 = sx, Y1 = 2, X2 = sx, Y2 = height - 2,
+            Stroke = new SolidColorBrush(Color.FromRgb(250, 204, 21)),
+            StrokeThickness = 1.5,
+            StrokeDashArray = new DoubleCollection { 2, 2 },
+            IsHitTestVisible = false,
+            Visibility = _timeline.ScrubRatio.HasValue ? Visibility.Visible : Visibility.Collapsed,
+        };
+        canvas.Children.Add(_timelineScrubLine);
     }
 
-    private static void DrawTimelineDot(Canvas canvas, TimelineDot dot, double left, double trackW, double y)
+    /// <summary>マウス移動時はタイムライン全体を再構築せず、プレビュー線と表示文言だけを更新する。</summary>
+    private void UpdateTimelineScrubVisual(double left, double trackW, double ratio)
     {
-        var cx = left + Math.Clamp(dot.Ratio * trackW, 4, trackW - 4);
-        var size = dot.Status == TimelineDotStatus.Running ? 9.0 : 7.5;
+        if (_timeline is null) return;
+        TimelineStatusText.Text = _timeline.ScrubText;
+        TimelineStatusText.ToolTip = _timeline.ScrubText;
+        var nearby = _timeline.FindNearbyDots(ratio, 0.03);
+        TimelineCanvas.ToolTip = nearby.Count > 0
+            ? string.Join("\n", nearby.OrderBy(d => d.Time).Select(d => d.ToolTipText))
+            : "●クリックで会話・詳細(重なった場合は一覧選択) / 空白クリックでループ設定を開きます";
+        if (_timelineScrubLine is null) return;
+        var sx = left + Math.Clamp(Math.Clamp(ratio, 0.0, 1.0) * trackW, 0, trackW);
+        _timelineScrubLine.X1 = sx;
+        _timelineScrubLine.X2 = sx;
+        _timelineScrubLine.Visibility = Visibility.Visible;
+    }
+
+    private static void DrawTimelineDot(Canvas canvas, TimelineDot dot, double cx, double y)
+    {
+        var size = dot.Status is TimelineDotStatus.Running or TimelineDotStatus.WaitingApproval ? 13.0 : 11.0;
         var color = dot.Status switch
         {
             TimelineDotStatus.Completed => Color.FromRgb(34, 197, 94),
@@ -577,8 +897,8 @@ public partial class MainWindow : Window
             Height = size,
             Fill = new SolidColorBrush(color),
             Stroke = new SolidColorBrush(Color.FromArgb(180, 15, 23, 42)),
-            StrokeThickness = 1,
-            ToolTip = dot.ToolTipText,
+            StrokeThickness = 1.2,
+            IsHitTestVisible = false,
         };
         Canvas.SetLeft(ellipse, cx - size / 2);
         Canvas.SetTop(ellipse, y - size / 2);
@@ -806,7 +1126,15 @@ public partial class MainWindow : Window
             e.ViewportHeight, e.ViewportHeightChange,
             e.ExtentHeight, e.ExtentHeightChange);
         _pinnedToBottom[scroller] = nextPinned;
-        if (shouldScroll) scroller.ScrollToEnd();
+        if (shouldScroll)
+        {
+            scroller.ScrollToEnd();
+            // Markdown吹き出しや画像のレイアウト確定後に高さが伸びた分も末尾まで追従させる
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (_pinnedToBottom.GetValueOrDefault(scroller, true)) scroller.ScrollToEnd();
+            }));
+        }
     }
 
     /// <summary>スクロール変化を受けて「一番下への追従状態」と「いま一番下へ送るべきか」を決める。</summary>
@@ -816,7 +1144,8 @@ public partial class MainWindow : Window
         double viewportHeight, double viewportHeightChange,
         double extentHeight, double extentHeightChange)
     {
-        if (verticalChange < 0) return (false, false);
+        // 高さが縮んだ(extentHeightChange < 0)結果のオフセット減少はユーザーの上スクロールではないため追従を切らない
+        if (verticalChange < 0 && extentHeightChange >= 0) return (false, false);
 
         if (!isPinned)
         {

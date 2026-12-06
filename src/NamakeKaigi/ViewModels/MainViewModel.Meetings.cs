@@ -20,11 +20,15 @@ public sealed partial class MainViewModel
 
     /// <summary>過去の会議を開き直して、発言と会話IDを復元する。</summary>
     /// <param name="folderPath">会議フォルダのパス</param>
-    public void OpenPastMeeting(string folderPath)
+    /// <returns>開けたらtrue、見つからない等で開けなければfalse</returns>
+    public bool OpenPastMeeting(string folderPath)
     {
         var reopened = _session.OpenPastMeeting(folderPath);
-        if (reopened is null) return;
+        if (reopened is null) return false;
         SwitchSession(reopened, reopened: true);
+        if (reopened.RestoredEntries.Count == 0 && !string.IsNullOrWhiteSpace(reopened.InitialSummary))
+            ShowHandoverPreview(reopened.InitialSummary, Array.Empty<ChatEntry>());
+        return true;
     }
 
     /// <summary>過去の会議で参加していたAI(話した人と、宛先になった人。既定の参加者は足さない)。</summary>

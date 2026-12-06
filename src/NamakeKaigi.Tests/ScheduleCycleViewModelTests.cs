@@ -455,4 +455,96 @@ public class ScheduleCycleViewModelTests : IDisposable
             win.Content = null;
         });
     }
+
+    [Fact]
+    public void MoveStepTo_指定した位置へ工程を移動し連番を更新できる()
+    {
+        var j1 = new ScheduledJob("j1", "工程A", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "a", false, Group: "並び替え");
+        var j2 = new ScheduledJob("j2", "工程B", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "b", false, Group: "並び替え");
+        var j3 = new ScheduledJob("j3", "工程C", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "c", false, Group: "並び替え");
+        var schedule = CreateSchedule(j1, j2, j3);
+        var cycle = new ScheduleCycleViewModel(schedule, () => _now);
+
+        cycle.MoveStepTo(cycle.FlowSteps[2], 0);
+
+        Assert.Equal(new[] { "j3", "j1", "j2" }, cycle.FlowSteps.Select(s => s.JobId));
+        Assert.Equal(new[] { 1, 2, 3 }, cycle.FlowSteps.Select(s => s.Order));
+        Assert.True(cycle.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public void IsInteractiveControl_Runなどの非Visual要素を渡しても例外にならず判定できる()
+    {
+        UiThread.Run(() =>
+        {
+            var run = new System.Windows.Documents.Run("1. 工程");
+            var tb = new System.Windows.Controls.TextBlock(run);
+            var btn = new System.Windows.Controls.Button { Content = tb };
+
+            Assert.False(NamakeKaigi.Views.ScheduleCycleWindow.IsInteractiveControl(new System.Windows.Documents.Run("単体")));
+            Assert.True(NamakeKaigi.Views.ScheduleCycleWindow.IsInteractiveControl(run));
+        });
+    }
+
+    [Fact]
+    public void FlowStepのEnabledをfalseにすると保存後も保持されスキップノードになる()
+    {
+        var j1 = new ScheduledJob("j1", "工程A", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "a", false, Group: "スキップ検証", RequireApproval: true);
+        var j2 = new ScheduledJob("j2", "工程B", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "b", false, Group: "スキップ検証", RequireApproval: false);
+        var schedule = CreateSchedule(j1, j2);
+        var cycle = new ScheduleCycleViewModel(schedule, () => _now);
+
+        cycle.FlowSteps[1].Enabled = false;
+        cycle.SaveGroupConfigCommand.Execute(null);
+
+        // 再読込しても Enabled = false が保たれ、ノード状態も Disabled(⏭ スキップ) になる
+        var reloaded = new ScheduleCycleViewModel(schedule, () => _now);
+        Assert.True(reloaded.FlowSteps[0].Enabled);
+        Assert.False(reloaded.FlowSteps[1].Enabled);
+        var skippedNode = Assert.Single(reloaded.Nodes, n => n.JobId == "j2" && !n.IsUserTask);
+        Assert.Equal(CycleNodeStatus.Disabled, skippedNode.Status);
+        Assert.Equal("⏭ スキップ", skippedNode.StatusText);
+    }
+
+    [Fact]
+    public void ScheduleRunner_スキップされた工程を飛ばして次の有効な工程へ進む()
+    {
+        var j1 = new ScheduledJob("j1", "工程A", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "a", false, Group: "スキップ輪");
+        var j2 = new ScheduledJob("j2", "工程B", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "b", false, Group: "スキップ輪");
+        var j3 = new ScheduledJob("j3", "工程C", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "c", false, Group: "スキップ輪");
+        var groupCfg = new ScheduleGroupConfig("スキップ輪", "", "j1", true, new[]
+        {
+            new ScheduleGroupStep("j1", 0, RequireApproval: false, Enabled: true),
+            new ScheduleGroupStep("j2", 0, RequireApproval: false, Enabled: false),
+            new ScheduleGroupStep("j3", 0, RequireApproval: true, Enabled: true),
+        });
+        var runner = new ScheduleRunner(_now, 5);
+        runner.SetJobs(new[] { j1, j2, j3 }, 5, new[] { groupCfg });
+
+        runner.CompleteJob(j1, ok: true, _now, manualChain: true, groupName: "スキップ輪", stepIndex: 0, remainingSteps: 2);
+
+        // j2(スキップ)を飛ばして j3 が次回実行予定に入る
+        Assert.Null(runner.GetPendingRun("j2"));
+        Assert.NotNull(runner.GetPendingRun("j3"));
+    }
+
+    [Fact]
+    public async Task OpenApprovalRoomCommand_詳細コールバックが渡されていれば別窓側を呼ぶ()
+    {
+        var j1 = new ScheduledJob("j1", "工程A", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "a", true,
+            Group: "詳細窓連携", NextJobId: "j2", RequireApproval: true);
+        var j2 = new ScheduledJob("j2", "工程B", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "b", true,
+            Group: "詳細窓連携");
+        var schedule = CreateSchedule(j1, j2);
+        schedule.SaveGroupConfig(new ScheduleGroupConfig("詳細窓連携", "", "j1", false));
+
+        string? openedJobId = null;
+        var cycle = new ScheduleCycleViewModel(schedule, () => _now, openApprovalDetail: id => openedJobId = id);
+
+        await schedule.RunGroupAsync(j1, "詳細窓連携", 0, 2);
+        Assert.True(cycle.OpenApprovalRoomCommand.CanExecute(null));
+        cycle.OpenApprovalRoomCommand.Execute(null);
+
+        Assert.Equal("j1", openedJobId);
+    }
 }

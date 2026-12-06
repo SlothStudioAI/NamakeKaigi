@@ -69,11 +69,17 @@ public sealed class MarkdownLogWriter
                      && !MeetingStore.IsStamp(System.IO.Path.GetFileName(_folder));
         _created = true;
         Directory.CreateDirectory(_folder);
+        Title = ReadTitle(Path);
+        if (Title is null && _canRename)
+        {
+            var folderTitle = Clean(System.IO.Path.GetFileName(_folder));
+            if (folderTitle.Length > 0 && !string.Equals(folderTitle, "会議", StringComparison.Ordinal))
+                Title = folderTitle;
+        }
         if (!File.Exists(Path))
         {
-            File.WriteAllText(Path, HeadingBase + "\n", Utf8);
+            File.WriteAllText(Path, Heading() + "\n", Utf8);
         }
-        Title = ReadTitle(Path);
     }
 
     /// <summary>起動した時刻から、その起動で作る会議を置くフォルダ(保存先/yyyyMMdd_HHmmss)を求める。</summary>
@@ -153,6 +159,16 @@ public sealed class MarkdownLogWriter
         }
     }
 
+    /// <summary>会議フォルダと log.md(見出し行)を用意する(まだなければ作る)。</summary>
+    public void EnsureLogFile()
+    {
+        lock (_lock)
+        {
+            EnsureFolder();
+            if (!File.Exists(Path)) File.WriteAllText(Path, Heading() + "\n", Utf8);
+        }
+    }
+
     /// <summary>発言を1件追記する(最初の発言のときに、会議フォルダと log.md を作る)。</summary>
     /// <param name="entry">発言</param>
     public void Append(ChatEntry entry)
@@ -165,8 +181,7 @@ public sealed class MarkdownLogWriter
         var block = $"\n## {name}{to} ({entry.Time:HH:mm:ss})\n\n{entry.Text.Trim()}\n";
         lock (_lock)
         {
-            EnsureFolder();
-            if (!File.Exists(Path)) File.WriteAllText(Path, Heading() + "\n", Utf8);
+            EnsureLogFile();
             File.AppendAllText(Path, block, Utf8);
         }
     }
