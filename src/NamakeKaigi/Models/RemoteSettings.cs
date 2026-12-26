@@ -9,6 +9,10 @@ namespace NamakeKaigi.Models;
 /// <param name="MaxTextChars">スマホから送れる発言の最大文字数(省略時は4000)</param>
 /// <param name="PollMs">スマホのページが、状態を取りに来る間隔(ミリ秒。省略時は2000)</param>
 /// <param name="FailDelayMs">合言葉を間違えたときの返答を遅らせる時間(ミリ秒。総当たりを遅くする。省略時は500)</param>
+/// <param name="AllowRoomSwitch">スマホからの会議室切り替えを許可するか(省略時はfalse)</param>
+/// <param name="AllowFileUpload">スマホからのファイル送信を許可するか(省略時はfalse)</param>
+/// <param name="MaxUploadBytes">スマホから送れる1ファイルの上限バイト数(省略時は10MB)</param>
+/// <param name="MaxUploadFiles">スマホから1回に送れる最大ファイル数(省略時は5)</param>
 public sealed record RemoteSettings(
     bool Enabled = false,
     int Port = 8765,
@@ -17,4 +21,8 @@ public sealed record RemoteSettings(
     int MaxMessages = 60,
     int MaxTextChars = 4000,
     int PollMs = 2000,
-    int FailDelayMs = 500);
+    int FailDelayMs = 500,
+    bool AllowRoomSwitch = false,
+    bool AllowFileUpload = false,
+    long MaxUploadBytes = 10 * 1024 * 1024,
+    int MaxUploadFiles = 5);

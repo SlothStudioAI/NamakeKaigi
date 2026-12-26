@@ -128,6 +128,22 @@ public partial class ScheduleCycleWindow : Window
         if (sender is Button { Tag: GroupFlowStepViewModel step }) _viewModel.RemoveStep(step);
     }
 
+    private void OnAddNewStep(object sender, RoutedEventArgs e)
+    {
+        if (!_viewModel.CanEditFlow) return;
+        var dialog = new StepEditWindow(_viewModel.CreateStepEditor(null)) { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.Result is { } created)
+            _viewModel.AddNewStep(created);
+    }
+
+    private void OnEditStep(object sender, RoutedEventArgs e)
+    {
+        if (!_viewModel.CanEditFlow || sender is not Button { Tag: GroupFlowStepViewModel step }) return;
+        var dialog = new StepEditWindow(_viewModel.CreateStepEditor(step.Job)) { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.Result is { } updated)
+            _viewModel.UpdateStep(step, updated);
+    }
+
     private void OnOpenScheduleList(object sender, RoutedEventArgs e) => _openScheduleList();
 
     /// <summary>文字装飾(Run等)を含むクリック元から親を辿り、入力欄やボタン上の操作かを判定する。</summary>
@@ -219,13 +235,16 @@ public partial class ScheduleCycleWindow : Window
         Canvas.SetTop(ring, ScheduleCycleViewModel.Center - ScheduleCycleViewModel.Radius);
         canvas.Children.Add(ring);
 
-        // 工程間の円弧つながり線(グループは常に輪なので、同一タスクが複数回入っていても順番通り1周つなぐ)
+        // 工程間の円弧つながり線(状態に応じて進捗色分け: 完了=緑 / 進行中=水色 / 未到達=グレー破線)
         for (var i = 0; i < nodes.Count; i++)
         {
             var cur = nodes[i];
             var next = nodes[(i + 1) % nodes.Count];
             AddArcConnector(canvas, cur, next);
         }
+
+        // 差し戻し・やり直し直後の逆走アーク / リトライリング
+        AddRewindOverlay(canvas, nodes, _viewModel.LastRewind);
 
         // 実行中に時計回りへ回転する矢印レイヤー(ノードカードの下をくぐる)
         _flowMotionCanvas = CreateFlowMotionCanvas();
@@ -235,6 +254,7 @@ public partial class ScheduleCycleWindow : Window
         foreach (var node in nodes)
         {
             var card = CreateNodeCard(node);
+            AddNodePulseRing(canvas, node, card);
             canvas.Children.Add(card);
         }
 
@@ -282,10 +302,11 @@ public partial class ScheduleCycleWindow : Window
         }
     }
 
-    /// <summary>2つのノード間を円周に沿った円弧と進行方向矢じりで結ぶ。</summary>
+    /// <summary>2つのノード間を円周に沿った円弧と進行方向矢じりで結ぶ(進捗に応じて色分け)。</summary>
     private static void AddArcConnector(Canvas canvas, CycleNodeViewModel from, CycleNodeViewModel to)
     {
-        var stroke = new SolidColorBrush(Color.FromArgb(170, 56, 189, 248));
+        var (strokeColor, thickness, isDashed) = ResolveArcStyle(from, to);
+        var stroke = new SolidColorBrush(strokeColor);
         var delta = (to.AngleDeg - from.AngleDeg + 360.0) % 360.0;
 
         if (delta <= 0.01)
@@ -296,8 +317,9 @@ public partial class ScheduleCycleWindow : Window
                 Width = ScheduleCycleViewModel.Radius * 2,
                 Height = ScheduleCycleViewModel.Radius * 2,
                 Stroke = stroke,
-                StrokeThickness = 2.4,
+                StrokeThickness = thickness,
             };
+            if (isDashed) fullLoop.StrokeDashArray = new DoubleCollection { 4, 3 };
             Canvas.SetLeft(fullLoop, ScheduleCycleViewModel.Center - ScheduleCycleViewModel.Radius);
             Canvas.SetTop(fullLoop, ScheduleCycleViewModel.Center - ScheduleCycleViewModel.Radius);
             canvas.Children.Add(fullLoop);
@@ -315,24 +337,161 @@ public partial class ScheduleCycleWindow : Window
         });
         var geometry = new PathGeometry();
         geometry.Figures.Add(figure);
-        canvas.Children.Add(new Path
+        var path = new Path
         {
             Data = geometry,
             Stroke = stroke,
-            StrokeThickness = 2.4,
-        });
+            StrokeThickness = thickness,
+        };
+        if (isDashed) path.StrokeDashArray = new DoubleCollection { 4, 3 };
+        canvas.Children.Add(path);
         AddArcArrow(canvas, from.AngleDeg + delta * 0.5, stroke);
     }
 
-    /// <summary>円弧の中間点に時計回りの進行方向を示す矢じりを置く。</summary>
-    private static void AddArcArrow(Canvas canvas, double angleDeg, Brush fill, double len = 5.5, double halfW = 4.0)
+    private static (Color Color, double Thickness, bool IsDashed) ResolveArcStyle(CycleNodeViewModel from, CycleNodeViewModel to)
+    {
+        if (from.Status == CycleNodeStatus.Completed)
+            return (Color.FromArgb(215, 34, 197, 94), 3.0, false);
+        if (from.Status == CycleNodeStatus.Running
+            || from.Status == CycleNodeStatus.WaitingApproval
+            || to.Status == CycleNodeStatus.Running
+            || to.Status == CycleNodeStatus.PendingNext)
+            return (Color.FromArgb(235, 56, 189, 248), 3.2, false);
+        return (Color.FromArgb(115, 148, 163, 184), 2.0, true);
+    }
+
+    /// <summary>差し戻し(逆走アーク)またはやり直し(回転リトライリング)を輪の上に重ねて描く。</summary>
+    private static void AddRewindOverlay(Canvas canvas, IReadOnlyList<CycleNodeViewModel> nodes, ScheduleViewModel.GroupRewindInfo? rewind)
+    {
+        if (rewind is null) return;
+        var fromNode = nodes.FirstOrDefault(n => !n.IsUserTask && n.JobId == rewind.FromJobId);
+        var toNode = nodes.FirstOrDefault(n => !n.IsUserTask && n.JobId == rewind.ToJobId);
+        if (fromNode is null || toNode is null) return;
+
+        var orange = Color.FromRgb(249, 115, 22);
+        var stroke = new SolidColorBrush(orange);
+
+        if (rewind.StepOffset == 0 || fromNode == toNode)
+        {
+            // 同じ工程をやり直し: ノード周囲に回転するリトライ光輪
+            const double ringRadius = 26;
+            var rotate = new RotateTransform(0, ringRadius, ringRadius);
+            var ring = new Ellipse
+            {
+                Width = ringRadius * 2,
+                Height = ringRadius * 2,
+                Stroke = stroke,
+                StrokeThickness = 2.4,
+                StrokeDashArray = new DoubleCollection { 5, 3 },
+                IsHitTestVisible = false,
+                RenderTransform = rotate,
+            };
+            Canvas.SetLeft(ring, toNode.X - ringRadius);
+            Canvas.SetTop(ring, toNode.Y - ringRadius);
+            canvas.Children.Add(ring);
+            var spin = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(2.4))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+            };
+            rotate.BeginAnimation(RotateTransform.AngleProperty, spin);
+            return;
+        }
+
+        // 1つ前の工程へ差し戻し: 内側円周に反時計回りの逆走アーク＋流れる破線アニメーション
+        const double innerRadius = ScheduleCycleViewModel.Radius - 22;
+        var fromRad = fromNode.AngleDeg * Math.PI / 180.0;
+        var toRad = toNode.AngleDeg * Math.PI / 180.0;
+        var startPt = new Point(
+            ScheduleCycleViewModel.Center + innerRadius * Math.Cos(fromRad),
+            ScheduleCycleViewModel.Center + innerRadius * Math.Sin(fromRad));
+        var endPt = new Point(
+            ScheduleCycleViewModel.Center + innerRadius * Math.Cos(toRad),
+            ScheduleCycleViewModel.Center + innerRadius * Math.Sin(toRad));
+        var ccwDelta = (fromNode.AngleDeg - toNode.AngleDeg + 360.0) % 360.0;
+
+        var figure = new PathFigure { StartPoint = startPt, IsClosed = false };
+        figure.Segments.Add(new ArcSegment
+        {
+            Point = endPt,
+            Size = new Size(innerRadius, innerRadius),
+            IsLargeArc = ccwDelta > 180.0,
+            SweepDirection = SweepDirection.Counterclockwise,
+        });
+        var geometry = new PathGeometry();
+        geometry.Figures.Add(figure);
+        var path = new Path
+        {
+            Data = geometry,
+            Stroke = stroke,
+            StrokeThickness = 3.0,
+            StrokeDashArray = new DoubleCollection { 5, 3 },
+            IsHitTestVisible = false,
+        };
+        canvas.Children.Add(path);
+
+        var dashAnim = new DoubleAnimation(16, 0, TimeSpan.FromSeconds(0.9))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        path.BeginAnimation(Shape.StrokeDashOffsetProperty, dashAnim);
+
+        var midAngle = fromNode.AngleDeg - ccwDelta * 0.5;
+        AddArcArrow(canvas, midAngle, stroke, len: 6.5, halfW: 4.5, radius: innerRadius, counterclockwise: true);
+    }
+
+    /// <summary>実行中・確認待ちノードの背後に呼吸するパルス光輪を配置する。</summary>
+    private static void AddNodePulseRing(Canvas canvas, CycleNodeViewModel node, Border card)
+    {
+        if (node.Status != CycleNodeStatus.Running && node.Status != CycleNodeStatus.WaitingApproval) return;
+
+        var pulseColor = node.Status == CycleNodeStatus.Running
+            ? Color.FromRgb(56, 189, 248)
+            : Color.FromRgb(245, 158, 11);
+        var w = card.DesiredSize.Width + 10;
+        var h = card.DesiredSize.Height + 10;
+        var scale = new ScaleTransform(1.0, 1.0, w / 2.0, h / 2.0);
+        var ring = new Border
+        {
+            Width = w,
+            Height = h,
+            CornerRadius = new CornerRadius(node.IsUserTask ? 14 : 18),
+            BorderBrush = new SolidColorBrush(pulseColor),
+            BorderThickness = new Thickness(2.2),
+            Background = new SolidColorBrush(Color.FromArgb(40, pulseColor.R, pulseColor.G, pulseColor.B)),
+            IsHitTestVisible = false,
+            RenderTransform = scale,
+        };
+        Canvas.SetLeft(ring, Canvas.GetLeft(card) - 5);
+        Canvas.SetTop(ring, Canvas.GetTop(card) - 5);
+        canvas.Children.Add(ring);
+
+        var duration = TimeSpan.FromSeconds(1.1);
+        var opacityAnim = new DoubleAnimation(0.9, 0.25, duration)
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        var scaleAnim = new DoubleAnimation(1.0, 1.12, duration)
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        ring.BeginAnimation(UIElement.OpacityProperty, opacityAnim);
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, scaleAnim);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, scaleAnim);
+    }
+
+    /// <summary>円弧の中間点に進行方向を示す矢じりを置く。</summary>
+    private static void AddArcArrow(Canvas canvas, double angleDeg, Brush fill, double len = 5.5, double halfW = 4.0,
+        double radius = ScheduleCycleViewModel.Radius, bool counterclockwise = false)
     {
         var rad = angleDeg * Math.PI / 180.0;
-        var cx = ScheduleCycleViewModel.Center + ScheduleCycleViewModel.Radius * Math.Cos(rad);
-        var cy = ScheduleCycleViewModel.Center + ScheduleCycleViewModel.Radius * Math.Sin(rad);
-        // 時計回り接線方向: (-sin, cos)
-        var tx = -Math.Sin(rad);
-        var ty = Math.Cos(rad);
+        var cx = ScheduleCycleViewModel.Center + radius * Math.Cos(rad);
+        var cy = ScheduleCycleViewModel.Center + radius * Math.Sin(rad);
+        // 時計回り接線方向: (-sin, cos)、反時計回りは符号反転
+        var dir = counterclockwise ? -1.0 : 1.0;
+        var tx = -Math.Sin(rad) * dir;
+        var ty = Math.Cos(rad) * dir;
         // 動径方向(外側): (cos, sin)
         var rx = Math.Cos(rad);
         var ry = Math.Sin(rad);

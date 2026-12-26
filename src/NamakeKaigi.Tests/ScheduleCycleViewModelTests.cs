@@ -487,7 +487,7 @@ public class ScheduleCycleViewModelTests : IDisposable
     }
 
     [Fact]
-    public void FlowStepのEnabledをfalseにすると保存後も保持されスキップノードになる()
+    public void FlowStepのEnabledをfalseにすると保存後も保持され円形サイクル図からは除外される()
     {
         var j1 = new ScheduledJob("j1", "工程A", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "a", false, Group: "スキップ検証", RequireApproval: true);
         var j2 = new ScheduledJob("j2", "工程B", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "b", false, Group: "スキップ検証", RequireApproval: false);
@@ -497,13 +497,12 @@ public class ScheduleCycleViewModelTests : IDisposable
         cycle.FlowSteps[1].Enabled = false;
         cycle.SaveGroupConfigCommand.Execute(null);
 
-        // 再読込しても Enabled = false が保たれ、ノード状態も Disabled(⏭ スキップ) になる
+        // 再読込しても Enabled = false が保たれ、工程一覧には残るが円形サイクル図(Nodes)からは除外される
         var reloaded = new ScheduleCycleViewModel(schedule, () => _now);
         Assert.True(reloaded.FlowSteps[0].Enabled);
         Assert.False(reloaded.FlowSteps[1].Enabled);
-        var skippedNode = Assert.Single(reloaded.Nodes, n => n.JobId == "j2" && !n.IsUserTask);
-        Assert.Equal(CycleNodeStatus.Disabled, skippedNode.Status);
-        Assert.Equal("⏭ スキップ", skippedNode.StatusText);
+        Assert.DoesNotContain(reloaded.Nodes, n => n.JobId == "j2");
+        Assert.Equal(2, reloaded.Nodes.Count); // j1 と j1 の人の確認のみ
     }
 
     [Fact]
@@ -546,5 +545,61 @@ public class ScheduleCycleViewModelTests : IDisposable
         cycle.OpenApprovalRoomCommand.Execute(null);
 
         Assert.Equal("j1", openedJobId);
+    }
+
+    [Fact]
+    public void スキップにした工程は円形サイクル図から消え_戻すと再び表示される()
+    {
+        var j1 = new ScheduledJob("j1", "工程A", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "a", true, Group: "スキップ表示");
+        var j2 = new ScheduledJob("j2", "工程B", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "b", true, Group: "スキップ表示", RequireApproval: true);
+        var j3 = new ScheduledJob("j3", "工程C", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "c", true, Group: "スキップ表示");
+        var schedule = CreateSchedule(j1, j2, j3);
+        var cycle = new ScheduleCycleViewModel(schedule, () => _now);
+
+        Assert.Equal(4, cycle.Nodes.Count); // j1, j2, j2の人の確認, j3
+
+        // j2 の「実行する」を外すと、j2 とその人の確認ノードがループ図から消える
+        cycle.FlowSteps[1].Enabled = false;
+        Assert.Equal(2, cycle.Nodes.Count);
+        Assert.DoesNotContain(cycle.Nodes, n => n.JobId == "j2");
+        Assert.Equal("j3", cycle.Nodes[0].Job.NextJobId);
+        Assert.Equal(1, cycle.Nodes[0].Order);
+        Assert.Equal(2, cycle.Nodes[1].Order);
+
+        // 全工程を外しても例外にならず Nodes が空になる
+        cycle.FlowSteps[0].Enabled = false;
+        cycle.FlowSteps[2].Enabled = false;
+        Assert.Empty(cycle.Nodes);
+        Assert.Null(cycle.SelectedNode);
+
+        // 戻すと再びループ図に表示される
+        cycle.FlowSteps[0].Enabled = true;
+        cycle.FlowSteps[1].Enabled = true;
+        Assert.Equal(3, cycle.Nodes.Count);
+    }
+
+    [Fact]
+    public void ループ設定から直接新しい工程を追加し編集で更新できる()
+    {
+        var j1 = new ScheduledJob("j1", "工程A", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "a", true, Group: "開発");
+        var schedule = CreateSchedule(j1);
+        var cycle = new ScheduleCycleViewModel(schedule, () => _now);
+
+        var newStep = new ScheduledJob(
+            "step_001", "レビュー", "", Participants.ClaudeId, PermissionLevelOption.ReadId, "", false,
+            Group: "開発", DelayMinutes: 5, RequireApproval: true,
+            SubAgentName: "careful-eye", InstructionPath: ".namake/instructions/review.md");
+
+        cycle.AddNewStep(newStep);
+        Assert.Equal(2, cycle.FlowSteps.Count);
+        Assert.Contains("🎭 careful-eye", cycle.FlowSteps[1].StepTagText);
+        Assert.Contains("📄 review.md", cycle.FlowSteps[1].StepTagText);
+        Assert.Equal(3, cycle.Nodes.Count); // j1, レビュー, レビュー(人の確認)
+
+        var edited = newStep with { Name = "厳格レビュー", SubAgentName = "strict-eye" };
+        cycle.UpdateStep(cycle.FlowSteps[1], edited);
+        Assert.Equal("厳格レビュー", cycle.FlowSteps[1].Name);
+        Assert.Contains("🎭 strict-eye", cycle.FlowSteps[1].StepTagText);
+        Assert.Contains(cycle.Nodes, n => n.Name == "厳格レビュー");
     }
 }

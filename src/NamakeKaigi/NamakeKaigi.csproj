@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <!-- アプリのバージョン(正本はここ1か所。画面のタイトルバー・配布zipの名前・exeのプロパティに使う) -->
-    <Version>1.2.1</Version>
+    <Version>1.3.0</Version>
     <!-- 版にビルド時のコミットID(+以降)を付けない -->
     <IncludeSourceRevisionInId>false</IncludeSourceRevisionInId>
     <!-- exe・タスクバーのアイコン(16〜256pxを含む) -->
@@ -30,6 +30,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.6.0" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <PackageReference Include="QRCoder" Version="1.8.1" />
     <PackageReference Include="System.Speech" Version="10.0.14" />
   </ItemGroup>

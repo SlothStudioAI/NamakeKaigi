@@ -205,7 +205,7 @@ public sealed class ScheduleRunner
             if (nextRem is <= 0)
             {
                 if (curStep.RequireApproval)
-                    _approvals[job.Id] = new PendingApproval(job.Id, "", 0, now, manualChain, gName, idx, 0, logPath);
+                    _approvals[job.Id] = new PendingApproval(job.Id, "", 0, now, manualChain, gName, idx, 0, logPath, idx);
                 return;
             }
 
@@ -224,7 +224,7 @@ public sealed class ScheduleRunner
             var stepDelay = Math.Max(0, curStep.DelayMinutes);
             if (curStep.RequireApproval)
             {
-                _approvals[job.Id] = new PendingApproval(job.Id, nextJob.Id, stepDelay, now, manualChain, gName, nextIdx, nextRem, logPath);
+                _approvals[job.Id] = new PendingApproval(job.Id, nextJob.Id, stepDelay, now, manualChain, gName, nextIdx, nextRem, logPath, idx);
                 return;
             }
             ScheduleNext(nextJob.Id, now.AddMinutes(stepDelay), manualChain, gName, nextIdx, nextRem);
@@ -235,7 +235,7 @@ public sealed class ScheduleRunner
         if (remOld is <= 0)
         {
             if (job.RequireApproval)
-                _approvals[job.Id] = new PendingApproval(job.Id, "", 0, now, manualChain, gName, stepIndex, 0, logPath);
+                _approvals[job.Id] = new PendingApproval(job.Id, "", 0, now, manualChain, gName, stepIndex, 0, logPath, stepIndex);
             return;
         }
         if (string.IsNullOrWhiteSpace(job.NextJobId)) return;
@@ -246,7 +246,7 @@ public sealed class ScheduleRunner
         var nextStepIdx = stepIndex >= 0 ? stepIndex + 1 : -1;
         if (job.RequireApproval)
         {
-            _approvals[job.Id] = new PendingApproval(job.Id, job.NextJobId, delay, now, manualChain, gName, nextStepIdx, remOld, logPath);
+            _approvals[job.Id] = new PendingApproval(job.Id, job.NextJobId, delay, now, manualChain, gName, nextStepIdx, remOld, logPath, stepIndex);
             return;
         }
         ScheduleNext(job.NextJobId, now.AddMinutes(delay), manualChain, gName, nextStepIdx, remOld);
@@ -272,6 +272,53 @@ public sealed class ScheduleRunner
     /// <param name="jobId">承認待ちしている予約の識別名</param>
     /// <returns>取り消したらtrue</returns>
     public bool RejectApproval(string jobId) => _approvals.Remove(jobId);
+
+    /// <summary>HITLの承認待ちから、1つ前の工程へ差し戻せるか(有効な直前工程が存在するか)を返す。</summary>
+    /// <param name="jobId">承認待ちしている予約の識別名</param>
+    public bool CanRewindPrevious(string jobId) => ResolvePreviousStep(jobId) is not null;
+
+    /// <summary>HITLの承認待ちを解除して、同じ工程のやり直し(stepOffset=0)または1つ前の工程への差し戻し(stepOffset=-1)を行う。</summary>
+    /// <param name="jobId">承認待ちしている予約の識別名</param>
+    /// <param name="stepOffset">0=同じ工程をやり直し / -1=1つ前の工程へ差し戻し</param>
+    /// <param name="now">差し戻した時刻</param>
+    /// <returns>再スケジュールできたらtrue</returns>
+    public bool RewindApproval(string jobId, int stepOffset, DateTime now)
+    {
+        if (!_approvals.TryGetValue(jobId, out var pending)) return false;
+        if (stepOffset < 0)
+        {
+            var prev = ResolvePreviousStep(jobId);
+            if (prev is null) return false;
+            _approvals.Remove(jobId);
+            var rem = pending.RemainingSteps.HasValue ? pending.RemainingSteps.Value + 2 : (int?)null;
+            ScheduleNext(prev.Value.JobId, now, pending.Manual, pending.GroupName, prev.Value.StepIndex, rem);
+            return true;
+        }
+        var currentJob = _jobs.FirstOrDefault(j => j.Id == jobId);
+        if (currentJob is null) return false;
+        _approvals.Remove(jobId);
+        var retryRem = pending.RemainingSteps.HasValue ? pending.RemainingSteps.Value + 1 : (int?)null;
+        ScheduleNext(jobId, now, pending.Manual, pending.GroupName, pending.CurrentStepIndex, retryRem);
+        return true;
+    }
+
+    private (string JobId, int StepIndex)? ResolvePreviousStep(string jobId)
+    {
+        if (!_approvals.TryGetValue(jobId, out var pending)) return null;
+        if (string.IsNullOrWhiteSpace(pending.GroupName)) return null;
+        var grpCfg = _groups.FirstOrDefault(g => g.Name == pending.GroupName);
+        if (grpCfg?.Steps is not { Count: > 0 } steps) return null;
+        var curIdx = pending.CurrentStepIndex >= 0 && pending.CurrentStepIndex < steps.Count
+            ? pending.CurrentStepIndex
+            : steps.ToList().FindIndex(s => s.JobId == jobId);
+        if (curIdx <= 0) return null;
+        for (var i = curIdx - 1; i >= 0; i--)
+        {
+            if (steps[i].Enabled && _jobs.Any(j => j.Id == steps[i].JobId))
+                return (steps[i].JobId, i);
+        }
+        return null;
+    }
 
     /// <summary>
     /// 予約が実際に有効かどうかを返す。
@@ -410,6 +457,7 @@ public sealed record ScheduleTick(IReadOnlyList<DueJob> Due, IReadOnlyList<DueJo
 /// <param name="NextStepIndex">承認後に動かす次工程のインデックス</param>
 /// <param name="RemainingSteps">1周実行の残り工程数(0なら承認時点で完了)</param>
 /// <param name="LogPath">確認対象となった会議室のログファイルパス</param>
+/// <param name="CurrentStepIndex">完了した工程のインデックス(やり直し・差し戻し用)</param>
 public sealed record PendingApproval(string JobId, string NextJobId, int DelayMinutes, DateTime CompletedAt,
     bool Manual = false, string? GroupName = null, int NextStepIndex = -1, int? RemainingSteps = null,
-    string LogPath = "");
+    string LogPath = "", int CurrentStepIndex = -1);

@@ -1,3 +1,4 @@
+using System.IO;
 using NamakeKaigi.Models;
 
 namespace NamakeKaigi.Services;
@@ -526,8 +527,8 @@ public sealed class ChatSession : IChatSession
                 : null;
             var stoppedLastTurn = _stoppedAgents.Contains(id);
             string unseen;
-            (unseen, upTo) = _transcript.PeekUnseen(id, _maxInjectChars);
-            var prompt = PromptComposer.Compose(unseen, agent.Name, relayNote, injectSummary, stoppedLastTurn);
+            (unseen, upTo) = _transcript.PeekUnseen(id, _maxInjectChars, _log.Path);
+            var prompt = PromptComposer.Compose(unseen, agent.Name, relayNote, injectSummary, stoppedLastTurn, MeetingTitle);
             AgentReply reply;
             try
             {
@@ -541,8 +542,8 @@ public sealed class ChatSession : IChatSession
                 _conversationIds.Remove(id);
                 _transcript.ResetSeen(id);
                 injectSummary ??= !_summaryInjected.Contains(id) ? _initialSummary : null;
-                (unseen, upTo) = _transcript.PeekUnseen(id, _maxInjectChars);
-                prompt = PromptComposer.Compose(unseen, agent.Name, relayNote, injectSummary, stoppedLastTurn);
+                (unseen, upTo) = _transcript.PeekUnseen(id, _maxInjectChars, _log.Path);
+                prompt = PromptComposer.Compose(unseen, agent.Name, relayNote, injectSummary, stoppedLastTurn, MeetingTitle);
                 reply = await agent.AskAsync(prompt, null, OnUpdate, ct);
             }
 
@@ -650,6 +651,22 @@ public sealed class ChatSession : IChatSession
         if (entries.Count == 0 && string.IsNullOrWhiteSpace(_initialSummary)) return; // 通常の未発言会議は状態ファイルを作らない
         lock (_stateLock)
         {
+            // _created と実フォルダ作成状態のズレを防ぐ(SetTitle が後から呼ばれてもリネームできるようにする)
+            _log.EnsureFolder();
+            var isHandedOver = false;
+            var suppressAutoHandoverHide = false;
+            var isStarred = false;
+            if (File.Exists(_log.StatePath))
+            {
+                var folder = Path.GetDirectoryName(_log.StatePath);
+                if (!string.IsNullOrWhiteSpace(folder))
+                {
+                    var existing = MeetingStore.LoadState(folder);
+                    isHandedOver = existing.IsHandedOver;
+                    suppressAutoHandoverHide = existing.SuppressAutoHandoverHide;
+                    isStarred = existing.IsStarred;
+                }
+            }
             var state = new MeetingState
             {
                 StartedAt = _log.StartedAt,
@@ -666,6 +683,9 @@ public sealed class ChatSession : IChatSession
                 Entries = entries,
                 InitialSummary = _initialSummary,
                 IsScheduled = _isScheduled,
+                IsHandedOver = isHandedOver,
+                SuppressAutoHandoverHide = suppressAutoHandoverHide,
+                IsStarred = isStarred,
             };
             MeetingStore.SaveState(_log.StatePath, state);
         }

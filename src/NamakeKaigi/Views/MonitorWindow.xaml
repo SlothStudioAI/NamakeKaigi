@@ -1,0 +1,618 @@
+<Window x:Class="NamakeKaigi.Views.MonitorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        xmlns:models="clr-namespace:NamakeKaigi.Models"
+        xmlns:views="clr-namespace:NamakeKaigi.Views"
+        Title="ナマケモニター（共有ディスプレイ・JS承認実行）"
+        Width="1320"
+        Height="840"
+        MinWidth="880"
+        MinHeight="580"
+        WindowStartupLocation="CenterOwner"
+        Background="#14171C"
+        Foreground="#E6EDF3"
+        FontFamily="Yu Gothic UI, Segoe UI, Meiryo"
+        Icon="pack://application:,,,/NamakeKaigi;component/Assets/namake_icon.png">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
+        <Style TargetType="Button" x:Key="MonitorButtonStyle">
+            <Setter Property="Background" Value="#2A303C" />
+            <Setter Property="Foreground" Value="#E6EDF3" />
+            <Setter Property="BorderBrush" Value="#3E4656" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="11,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#363E4D" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#20252E" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="Button" x:Key="PrimaryMonitorButtonStyle" BasedOn="{StaticResource MonitorButtonStyle}">
+            <Setter Property="Background" Value="#1F6FEB" />
+            <Setter Property="BorderBrush" Value="#388BFD" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2E7CF6" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style TargetType="Button" x:Key="ApproveMonitorButtonStyle" BasedOn="{StaticResource MonitorButtonStyle}">
+            <Setter Property="Background" Value="#238636" />
+            <Setter Property="BorderBrush" Value="#2EA043" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2EA043" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="12,10,12,10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- チャンネルバー（1ch / 2ch… その場限りの複数表示切替） -->
+        <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,8">
+            <ItemsControl DockPanel.Dock="Left" ItemsSource="{Binding Channels}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <views:BrowserTabPanel ReservedTrailingWidth="38" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Margin="0,0,4,0"
+                                CornerRadius="6,6,0,0"
+                                BorderThickness="1,2,1,1">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="#1A1F27" />
+                                    <Setter Property="BorderBrush" Value="#2C323D" />
+                                    <Style.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter Property="Background" Value="#232A35" />
+                                        </Trigger>
+                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                            <Setter Property="Background" Value="#252C38" />
+                                            <Setter Property="BorderBrush" Value="#58A6FF" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right"
+                                        Content="✕"
+                                        Command="{Binding CloseCommand}"
+                                        Visibility="{Binding DataContext.CanCloseChannel, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Foreground="#8B949E"
+                                        FontSize="11"
+                                        Padding="6,4"
+                                        Cursor="Hand"
+                                        ToolTip="このチャンネルを閉じます" />
+                                <Button Command="{Binding SelectCommand}"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Padding="10,5"
+                                        Cursor="Hand"
+                                        ToolTip="{Binding AddressInput}">
+                                    <TextBlock Text="{Binding Title}"
+                                               FontSize="12"
+                                               TextTrimming="CharacterEllipsis"
+                                               MaxWidth="220">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="#9CA3AF" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                        <Setter Property="Foreground" Value="#F0F6FC" />
+                                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Button>
+                            </DockPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <Button DockPanel.Dock="Left"
+                    Content="＋"
+                    Command="{Binding AddChannelCommand}"
+                    Style="{StaticResource MonitorButtonStyle}"
+                    Padding="10,4"
+                    FontSize="13"
+                    FontWeight="Bold"
+                    ToolTip="新しいチャンネルを追加します" />
+        </DockPanel>
+
+        <!-- 上部コントロールバー（URL・ファイル・外部エディタ・コンソール開閉） -->
+        <Grid Grid.Row="1" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0"
+                    Background="#1F242D"
+                    BorderBrush="#30363D"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,5"
+                    Margin="0,0,8,0"
+                    VerticalAlignment="Center">
+                <TextBlock Text="📺 DISPLAY"
+                           FontWeight="Bold"
+                           FontSize="12"
+                           Foreground="#8B949E" />
+            </Border>
+
+            <TextBox Grid.Column="1"
+                     Text="{Binding AddressInput, UpdateSourceTrigger=PropertyChanged}"
+                     Background="#1F242D"
+                     Foreground="#F0F6FC"
+                     CaretBrush="#F0F6FC"
+                     BorderBrush="#30363D"
+                     BorderThickness="1"
+                     VerticalContentAlignment="Center"
+                     Padding="10,6"
+                     FontSize="13"
+                     ToolTip="URL (https://...) またはローカルファイルパス (.html / .htm / .md)">
+                <TextBox.InputBindings>
+                    <KeyBinding Key="Return" Command="{Binding OpenAddressCommand}" />
+                </TextBox.InputBindings>
+            </TextBox>
+
+            <Button Grid.Column="2"
+                    Content="開く"
+                    Command="{Binding OpenAddressCommand}"
+                    Style="{StaticResource PrimaryMonitorButtonStyle}"
+                    Margin="8,0,0,0" />
+
+            <Button Grid.Column="3"
+                    Content="ファイル..."
+                    Command="{Binding OpenFileCommand}"
+                    Style="{StaticResource MonitorButtonStyle}"
+                    Margin="6,0,0,0" />
+
+            <Button Grid.Column="4"
+                    Content="📝 エディタで開く"
+                    Command="{Binding OpenInEditorCommand}"
+                    Style="{StaticResource MonitorButtonStyle}"
+                    Margin="6,0,0,0"
+                    ToolTip="表示中のローカルファイルを外部エディタで開きます" />
+
+            <Button Grid.Column="5"
+                    Command="{Binding ToggleConsoleCommand}"
+                    Style="{StaticResource MonitorButtonStyle}"
+                    Margin="10,0,0,0"
+                    ToolTip="右側の共有・JSコンソールを開閉します">
+                <TextBlock>
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Text" Value="▶ コンソールを隠す" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsConsoleVisible}" Value="False">
+                                    <Setter Property="Text" Value="◀ コンソールを開く" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Button>
+        </Grid>
+
+        <!-- 中央: 大型テレビ風ディスプレイ ＋ 右コンソール -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="420" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左: 大型ディスプレイ筐体＋スタンド -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- ディスプレイベゼル -->
+                <Border Grid.Row="0"
+                        Background="#0D0F13"
+                        BorderBrush="#2C323D"
+                        BorderThickness="2"
+                        CornerRadius="12"
+                        Padding="12,12,12,8">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!-- スクリーン本体（状態色インナー枠） -->
+                        <Border Grid.Row="0"
+                                BorderThickness="2"
+                                CornerRadius="4"
+                                Background="#000000">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="BorderBrush" Value="#30363D" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding GuardStatus}" Value="{x:Static models:ShareGuardStatus.Unlocked}">
+                                            <Setter Property="BorderBrush" Value="#2EA043" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding GuardStatus}" Value="{x:Static models:ShareGuardStatus.LockedByPassword}">
+                                            <Setter Property="BorderBrush" Value="#CF222E" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Grid>
+                                <wv2:WebView2 x:Name="BrowserWebView">
+                                    <wv2:WebView2.Style>
+                                        <Style TargetType="wv2:WebView2">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsStandby}" Value="True">
+                                                    <Setter Property="Visibility" Value="Hidden" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </wv2:WebView2.Style>
+                                </wv2:WebView2>
+
+                                <!-- 未読込時の待受画面＋注意喚起オーバーレイ -->
+                                <Border Background="#12161E"
+                                        IsHitTestVisible="False">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsStandby}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="520" Margin="24">
+                                        <TextBlock Text="📺 NAMAKE MONITOR"
+                                                   FontSize="22"
+                                                   FontWeight="Bold"
+                                                   Foreground="#58A6FF"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,0,0,10" />
+                                        <TextBlock Text="上のバーに URL またはローカルの .md / .html パスを入力して「開く」を押してください。"
+                                                   FontSize="13"
+                                                   Foreground="#C9D1D9"
+                                                   TextAlignment="Center"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,18" />
+                                        <Border Background="#2D2208"
+                                                BorderBrush="#9E6A03"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="14,10">
+                                            <TextBlock Text="⚠ ご注意：銀行・決済・個人情報など、AI に見せてはいけない画面は普段のブラウザを使い、このモニターでは開かないでください。"
+                                                       FontSize="12.5"
+                                                       Foreground="#F2CC60"
+                                                       TextWrapping="Wrap" />
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <!-- 下部ベゼル（ロゴ・LEDランプ・ステータス） -->
+                        <Grid Grid.Row="1" Margin="4,8,4,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- 状態 LED ＋ バッジ -->
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="10" Height="10" Margin="0,0,7,0">
+                                    <Ellipse.Style>
+                                        <Style TargetType="Ellipse">
+                                            <Setter Property="Fill" Value="#6E7681" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding GuardStatus}" Value="{x:Static models:ShareGuardStatus.Unlocked}">
+                                                    <Setter Property="Fill" Value="#3FB950" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding GuardStatus}" Value="{x:Static models:ShareGuardStatus.LockedByPassword}">
+                                                    <Setter Property="Fill" Value="#F85149" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Ellipse.Style>
+                                </Ellipse>
+
+                                <TextBlock Text="{Binding StatusBadgeText}"
+                                           FontSize="11.5"
+                                           FontWeight="SemiBold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="#8B949E" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding GuardStatus}" Value="{x:Static models:ShareGuardStatus.Unlocked}">
+                                                    <Setter Property="Foreground" Value="#3FB950" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding GuardStatus}" Value="{x:Static models:ShareGuardStatus.LockedByPassword}">
+                                                    <Setter Property="Foreground" Value="#F85149" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+
+                            <!-- モニターロゴ風 -->
+                            <TextBlock Grid.Column="1"
+                                       Text="NAMAKE MONITOR"
+                                       Margin="16,0,16,0"
+                                       FontSize="11"
+                                       FontWeight="Bold"
+                                       Foreground="#484F58"
+                                       VerticalAlignment="Center" />
+
+                            <!-- ステータスメッセージ -->
+                            <TextBlock Grid.Column="2"
+                                       Text="{Binding StatusMessage}"
+                                       FontSize="11.5"
+                                       Foreground="#8B949E"
+                                       TextTrimming="CharacterEllipsis"
+                                       HorizontalAlignment="Right"
+                                       VerticalAlignment="Center"
+                                       ToolTip="{Binding StatusMessage}" />
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- テレビスタンド風シルエット -->
+                <StackPanel Grid.Row="1" HorizontalAlignment="Center">
+                    <Rectangle Width="120" Height="10" Fill="#222730" />
+                    <Border Width="280"
+                            Height="8"
+                            Background="#2C323D"
+                            CornerRadius="4,4,0,0" />
+                </StackPanel>
+            </Grid>
+
+            <!-- 右: 共有 & JS承認コンソール（開閉可能） -->
+            <Border Grid.Column="1"
+                    Width="430"
+                    Margin="12,0,0,0"
+                    Background="#1B1F27"
+                    BorderBrush="#2C323D"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="10"
+                    Visibility="{Binding IsConsoleVisible, Converter={StaticResource BoolToVisibility}}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="10" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 上段: オンデマンド共有パネル -->
+                    <Border Grid.Row="0"
+                            Background="#161920"
+                            BorderBrush="#2C323D"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="10">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                                <TextBlock Text="画面共有（オンデマンド）"
+                                           FontWeight="Bold"
+                                           FontSize="13"
+                                           Foreground="#F0F6FC"
+                                           VerticalAlignment="Center" />
+                                <CheckBox Content="HTML部品も取得"
+                                          IsChecked="{Binding IncludeDomHints}"
+                                          Foreground="#8B949E"
+                                          FontSize="11.5"
+                                          HorizontalAlignment="Right"
+                                          VerticalAlignment="Center"
+                                          ToolTip="JS 作成に役立つボタン・id・class 情報も一緒に取得します" />
+                            </DockPanel>
+
+                            <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button Content="取得"
+                                        Command="{Binding CaptureShareCommand}"
+                                        Style="{StaticResource PrimaryMonitorButtonStyle}"
+                                        ToolTip="表示中の画面テキストとHTML部品ヒントを取得します（PW欄があるページは遮断）" />
+                                <Button Content="会議へ送る"
+                                        Command="{Binding SendShareToChatCommand}"
+                                        Style="{StaticResource MonitorButtonStyle}"
+                                        Margin="6,0,0,0"
+                                        ToolTip="取得した画面情報(.md)とスクリーンショット(.png)をまとめて会議室へ添付します" />
+                                <Button Content="📸 スクショ添付"
+                                        Command="{Binding AttachScreenshotToChatCommand}"
+                                        Style="{StaticResource MonitorButtonStyle}"
+                                        Margin="6,0,0,0"
+                                        ToolTip="画面のスクリーンショットを撮って会議室へ画像添付します（PWロック中は無効）" />
+                                <Button Content="コピー"
+                                        Command="{Binding CopySharedOutputCommand}"
+                                        Style="{StaticResource MonitorButtonStyle}"
+                                        Margin="6,0,0,0" />
+                            </WrapPanel>
+
+                            <!-- 外部・アクセス不可 iframe 検知時の注意バナー -->
+                            <Border Grid.Row="2"
+                                    Visibility="{Binding HasInaccessibleIframe, Converter={StaticResource BoolToVisibility}}"
+                                    Background="#3B2E00"
+                                    BorderBrush="#9E6A03"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="8,5"
+                                    Margin="0,0,0,8">
+                                <TextBlock Text="⚠ 外部サイトの iframe あり（中のパスワード欄は検知対象外のため、共有内容を確認してください）。"
+                                           Foreground="#F2CC60"
+                                           FontSize="11.5"
+                                           TextWrapping="Wrap" />
+                            </Border>
+
+                            <Grid Grid.Row="3">
+                                <TextBox Text="{Binding SharedOutputText, Mode=OneWay}"
+                                         IsReadOnly="True"
+                                         TextWrapping="Wrap"
+                                         AcceptsReturn="True"
+                                         VerticalScrollBarVisibility="Auto"
+                                         FontFamily="Consolas, Meiryo"
+                                         FontSize="12"
+                                         Padding="8"
+                                         Background="#0D1117"
+                                         Foreground="#C9D1D9"
+                                         BorderBrush="#30363D" />
+                                <TextBlock Text="「取得」を押すと、共有する画面テキストと HTML 部品のプレビューがここに表示されます。&#x0a;&#x0a;その後「会議へ送る」を押すと、内容(.md)とスクショ(.png)がまとめて会議室へ添付されます。"
+                                           IsHitTestVisible="False"
+                                           Foreground="#6E7681"
+                                           FontSize="12"
+                                           Margin="10"
+                                           TextWrapping="Wrap">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SharedOutputText}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <!-- 下段: HITL スクリプト実行パネル -->
+                    <Border Grid.Row="2"
+                            Background="#161920"
+                            BorderBrush="#2C323D"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="10">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <TextBlock Grid.Row="0"
+                                       Text="JS 承認実行（HITL）"
+                                       FontWeight="Bold"
+                                       FontSize="13"
+                                       Foreground="#F0F6FC"
+                                       Margin="0,0,0,8" />
+
+                            <!-- パスワード欄検知時の警告バナー -->
+                            <Border Grid.Row="1"
+                                    Visibility="{Binding IsShareLocked, Converter={StaticResource BoolToVisibility}}"
+                                    Background="#3D1214"
+                                    BorderBrush="#CF222E"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="8,5"
+                                    Margin="0,0,0,8">
+                                <TextBlock Text="⚠ パスワード欄が検知されています。実行する JS の内容を十分確認してください。"
+                                           Foreground="#FFA198"
+                                           FontSize="11.5"
+                                           TextWrapping="Wrap" />
+                            </Border>
+
+                            <TextBox Grid.Row="2"
+                                     Text="{Binding ScriptInput, UpdateSourceTrigger=PropertyChanged}"
+                                     AcceptsReturn="True"
+                                     AcceptsTab="True"
+                                     TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto"
+                                     FontFamily="Consolas"
+                                     FontSize="12"
+                                     Padding="8"
+                                     Background="#0D1117"
+                                     Foreground="#F0F6FC"
+                                     CaretBrush="#F0F6FC"
+                                     BorderBrush="#30363D"
+                                     ToolTip="ページ上で実行する JavaScript を貼り付け" />
+
+                            <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,8">
+                                <Button Content="結果を会議へ送る"
+                                        Command="{Binding SendScriptResultToChatCommand}"
+                                        Style="{StaticResource MonitorButtonStyle}"
+                                        Margin="0,0,8,0"
+                                        ToolTip="実行結果を現在開いている会議室の入力欄へ挿入します" />
+                                <Button Content="▶ 実行（承認）"
+                                        Command="{Binding ExecuteScriptCommand}"
+                                        Style="{StaticResource ApproveMonitorButtonStyle}" />
+                            </StackPanel>
+
+                            <TextBox Grid.Row="4"
+                                     Text="{Binding ScriptOutputText, Mode=OneWay}"
+                                     IsReadOnly="True"
+                                     TextWrapping="Wrap"
+                                     AcceptsReturn="True"
+                                     VerticalScrollBarVisibility="Auto"
+                                     FontFamily="Consolas"
+                                     FontSize="12"
+                                     Padding="8"
+                                     Background="#0D1117"
+                                     Foreground="#7EE787"
+                                     BorderBrush="#30363D" />
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

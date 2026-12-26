@@ -38,6 +38,9 @@ public sealed record MeetingState
 
     /// <summary>手動で「一覧に戻す」を行ったあと、自動判定で再び隠れないようにするか。</summary>
     public bool SuppressAutoHandoverHide { get; init; }
+
+    /// <summary>過去の会議一覧で目印にするスター(お気に入り)付きかどうか。</summary>
+    public bool IsStarred { get; init; }
 }
 
 /// <summary>「過去の会議を開く」一覧に出す1件分の要約。</summary>
@@ -51,6 +54,7 @@ public sealed record MeetingState
 /// <param name="IsScheduled">自動実行(スケジュール)で開かれた会議か</param>
 /// <param name="HasSummary">summary.md がすでに作成されているか</param>
 /// <param name="IsHandedOver">別の新しい会議へ要約を引き継ぎ済みか</param>
+/// <param name="IsStarred">スター(お気に入り)付きか</param>
 public sealed record SavedMeetingSummary(
     string FolderName,
     string FolderPath,
@@ -61,8 +65,12 @@ public sealed record SavedMeetingSummary(
     bool HasConversationId,
     bool IsScheduled = false,
     bool HasSummary = false,
-    bool IsHandedOver = false)
+    bool IsHandedOver = false,
+    bool IsStarred = false)
 {
+    /// <summary>一覧に表示するスター文字(付きなら★、なしなら☆)。</summary>
+    public string StarGlyph => IsStarred ? "★" : "☆";
+
     /// <summary>会議の名前(会議室の名前)。新しい形式のフォルダ(起動時刻/会議名)から取る。古い形式は名前がないので空。</summary>
     public string MeetingName
     {

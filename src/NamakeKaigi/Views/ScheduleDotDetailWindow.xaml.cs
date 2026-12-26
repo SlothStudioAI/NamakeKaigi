@@ -206,7 +206,10 @@ public partial class ScheduleDotDetailWindow : Window
         var isWaiting = _schedule.WaitingApprovals.Any(a => a.JobId == _dot.JobId);
         var isRunning = _schedule.Items.FirstOrDefault(i => i.Job.Id == _dot.JobId)?.IsRunning == true;
 
+        ApprovalCommentPanel.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
         ApproveHitlButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
+        RetryHitlButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
+        RewindPrevHitlButton.Visibility = isWaiting && _schedule.CanRewindPrevious(_dot.JobId) ? Visibility.Visible : Visibility.Collapsed;
         StopHitlButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
         CancelRunButton.Visibility = isRunning ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -250,12 +253,40 @@ public partial class ScheduleDotDetailWindow : Window
         ApproveHitlButton.IsEnabled = false;
         try
         {
-            _schedule.ApproveJob(_dot.JobId);
+            _schedule.ApproveJob(_dot.JobId, ApprovalCommentBox.Text);
             Close();
         }
         finally
         {
             ApproveHitlButton.IsEnabled = true;
+        }
+    }
+
+    private void OnRetryHitl(object sender, RoutedEventArgs e)
+    {
+        RetryHitlButton.IsEnabled = false;
+        try
+        {
+            _schedule.RewindJob(_dot.JobId, 0, ApprovalCommentBox.Text);
+            Close();
+        }
+        finally
+        {
+            RetryHitlButton.IsEnabled = true;
+        }
+    }
+
+    private void OnRewindPrevHitl(object sender, RoutedEventArgs e)
+    {
+        RewindPrevHitlButton.IsEnabled = false;
+        try
+        {
+            _schedule.RewindJob(_dot.JobId, -1, ApprovalCommentBox.Text);
+            Close();
+        }
+        finally
+        {
+            RewindPrevHitlButton.IsEnabled = true;
         }
     }
 

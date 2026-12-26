@@ -84,6 +84,7 @@ public sealed record RelaySettings(
 /// <param name="LinkProbe">返答の中のパスが実在するかを調べるときの待ち時間などの設定(省略時は標準)</param>
 /// <param name="StreamRenderIntervalMs">返答が流れてくる間、吹き出しの中身を作り直す最短の間隔(ミリ秒)。省略時は200。0なら届くたびに作り直す</param>
 /// <param name="Summary">会議の要約・コンテキストアラート・アーカイブの設定(省略時は標準)</param>
+/// <param name="Monitor">ナマケモニター(共有Webビュー・安全ガード)の設定(省略時は標準)</param>
 public sealed record AppSettings(
     ClaudeSettings Claude,
     AgySettings Agy,
@@ -107,7 +108,8 @@ public sealed record AppSettings(
     string? ScheduleFile = null,
     RemoteSettings? Remote = null,
     LinkProbeSettings? LinkProbe = null,
-    SummarySettings? Summary = null);
+    SummarySettings? Summary = null,
+    MonitorSettings? Monitor = null);
 
 /// <summary>会議の要約・コンテキストアラート・アーカイブ整理の設定。</summary>
 /// <param name="Enabled">要約機能(引き継ぎ要約・summary.md 自動生成)を有効にするか(既定 true)</param>

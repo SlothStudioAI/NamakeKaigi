@@ -71,6 +71,17 @@ public class MeetingTranscriptTests
         Assert.Equal(text.Count(char.IsHighSurrogate), text.Count(char.IsLowSurrogate));
     }
 
+    [Fact]
+    public void ログパス指定時は_省略注記に全文ログの参照パスを含める()
+    {
+        var t = new MeetingTranscript();
+        t.Add(E(Participants.UserId, new string('あ', 5000)));
+        var logPath = @"C:\logs\session\log.md";
+        var (text, _) = t.PeekUnseen(Participants.GeminiId, 1000, logPath);
+        Assert.True(text.Length <= 1000);
+        Assert.Contains($"全文は {logPath} を参照", text);
+    }
+
     [Theory]
     [InlineData(typeof(TimeoutException), "conv", false, false, false)]
     [InlineData(typeof(InvalidOperationException), "conv", true, false, false)]
@@ -1261,5 +1272,22 @@ public class UsageAndMeetingStoreTests
         var parsed2 = CallParser.Parse("agyチャピ、案を出して", CallNameSettings.Default);
         Assert.Equal(Participants.AgyChappyId, parsed2.TargetKey);
         Assert.Equal("案を出して", parsed2.Body);
+    }
+
+    [Fact]
+    public void PromptComposerとMeetingSummaryServiceが部屋名の境界を含める()
+    {
+        var composed = PromptComposer.Compose("テスト発言", "Gemini", roomName: "IT開発会議");
+        Assert.Contains("現在の部屋: 「IT開発会議」", composed);
+        Assert.Contains("他室の作業と混ぜないでください", composed);
+
+        var withoutRoom = PromptComposer.Compose("テスト発言", "Gemini");
+        Assert.DoesNotContain("現在の部屋:", withoutRoom);
+
+        var summaryPrompt = MeetingSummaryService.BuildSummaryPrompt(
+            new[] { new ChatEntry(Participants.UserId, "仕様を決めよう", DateTime.Now) },
+            "デザイン会議");
+        Assert.Contains("会議タイトル（部屋名）: デザイン会議", summaryPrompt);
+        Assert.Contains("他の部屋の話題や前提と混ぜないでください", summaryPrompt);
     }
 }

@@ -236,45 +236,6 @@ public sealed class ContextMetricsAndSummaryTests
     }
 
     [Fact]
-    public async Task 過去会議から要約を引き継いで新しく開ける()
-    {
-        using var dir = new TempDir();
-        var t = new DateTime(2026, 11, 10, 12, 0, 0);
-        var pastDir = Path.Combine(dir.Path, "20261110_120000", "過去会議");
-        MeetingStore.SaveState(Path.Combine(pastDir, MeetingStore.StateFileName), new MeetingState
-        {
-            StartedAt = t,
-            Entries = new List<ChatEntry> { new(Participants.UserId, "議題A", t) },
-        });
-        MeetingStore.SaveSummary(pastDir, "## 決定事項\n- 既存要約");
-
-        var claudeNext = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("ok", "c2"));
-        IChatSession CreateSession(string? summary)
-        {
-            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
-            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
-            var log = new MarkdownLogWriter(Path.Combine(dir.Path, "next"), DateTime.Now);
-            return new ChatSession(new IChatAgent[] { claudeNext, gemini, chappy }, log, 4000, workDir: dir.Path, initialSummary: summary);
-        }
-
-        var vm = new MainViewModel(
-            () => CreateSession(null),
-            summarySessionFactory: CreateSession,
-            summarySettings: new SummarySettings(Enabled: true));
-
-        var past = MeetingStore.ListMeetings(dir.Path).Single();
-        Assert.True(past.HasSummary);
-
-        await vm.OpenPastMeetingWithSummaryAsync(past);
-        Assert.Equal($"過去会議_{DateTime.Now:yyyyMMdd}", vm.RoomTitle);
-        vm.Target = ChatTarget.Claude;
-        vm.InputText = "続き";
-        await vm.SendAsync();
-
-        Assert.Contains("既存要約", claudeNext.Calls[0].Prompt);
-    }
-
-    [Fact]
     public void 簡易表示モード切替でSummaryAgentOptionsの表示名が更新され選択AIが維持される()
     {
         using var dir = new TempDir();
@@ -419,58 +380,6 @@ public sealed class ContextMetricsAndSummaryTests
         await vm.SendAsync();
 
         await vm.SummarizeAndNewMeetingAsync();
-
-        Assert.Equal(PermissionLevelOption.PartialId, vm.ClaudeMember.SelectedLevelId);
-        Assert.Equal(PermissionLevelOption.FullId, vm.GeminiMember.SelectedLevelId);
-        Assert.Equal(PermissionLevelOption.ReadId, vm.ChappyMember.SelectedLevelId);
-    }
-
-    [Fact]
-    public async Task 過去会議から要約を引き継いで新しく開くと保存されていた権限が全部も含めて復元される()
-    {
-        using var dir = new TempDir();
-        var t = new DateTime(2026, 11, 10, 12, 0, 0);
-        var pastDir = Path.Combine(dir.Path, "20261110_120000", "権限あり会議");
-        MeetingStore.SaveState(Path.Combine(pastDir, MeetingStore.StateFileName), new MeetingState
-        {
-            StartedAt = t,
-            Entries = new List<ChatEntry> { new(Participants.UserId, "議題A", t) },
-            Levels = new Dictionary<string, string>
-            {
-                [Participants.ClaudeId] = PermissionLevelOption.PartialId,
-                [Participants.GeminiId] = PermissionLevelOption.FullId,
-            },
-        });
-        MeetingStore.SaveSummary(pastDir, "## 決定事項\n- 既存要約");
-
-        IChatSession CreateSession(string? summary)
-        {
-            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"))
-            {
-                CanWrite = true,
-                CanFull = true,
-            };
-            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"))
-            {
-                CanWrite = true,
-                CanFull = true,
-            };
-            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"))
-            {
-                CanWrite = true,
-                CanFull = true,
-            };
-            var log = new MarkdownLogWriter(Path.Combine(dir.Path, "next"), DateTime.Now);
-            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000, initialSummary: summary);
-        }
-
-        var vm = new MainViewModel(
-            () => CreateSession(null),
-            summarySessionFactory: CreateSession,
-            summarySettings: new SummarySettings(Enabled: true));
-
-        var past = MeetingStore.ListMeetings(dir.Path).Single();
-        await vm.OpenPastMeetingWithSummaryAsync(past);
 
         Assert.Equal(PermissionLevelOption.PartialId, vm.ClaudeMember.SelectedLevelId);
         Assert.Equal(PermissionLevelOption.FullId, vm.GeminiMember.SelectedLevelId);
@@ -710,41 +619,6 @@ public sealed class ContextMetricsAndSummaryTests
     }
 
     [Fact]
-    public async Task 既存summary_mdから過去会議を開くときも要約担当AI設定に合わせた発言者になる()
-    {
-        using var dir = new TempDir();
-        var folder = Path.Combine(dir.Path, "20261206_100000", "過去会議");
-        MeetingStore.SaveState(Path.Combine(folder, MeetingStore.StateFileName), new MeetingState
-        {
-            StartedAt = new DateTime(2026, 12, 6, 10, 0, 0),
-            Entries = new List<ChatEntry> { new(Participants.UserId, "旧発言", new DateTime(2026, 12, 6, 10, 0, 0)) },
-        });
-        MeetingStore.SaveSummary(folder, "既存要約テキスト");
-
-        var count = 0;
-        IChatSession CreateSession(string? summary)
-        {
-            count++;
-            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"));
-            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
-            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
-            var log = new MarkdownLogWriter(Path.Combine(dir.Path, $"next_{count}"), DateTime.Now);
-            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000, workDir: dir.Path, initialSummary: summary);
-        }
-
-        var vm = new MainViewModel(
-            () => CreateSession(null),
-            summarySessionFactory: CreateSession,
-            summarySettings: new SummarySettings(Enabled: true, AgentId: Participants.ChappyId));
-
-        var past = MeetingStore.ListMeetings(dir.Path).Single();
-        await vm.OpenPastMeetingWithSummaryAsync(past);
-
-        Assert.Equal(Participants.ChappyId, vm.Messages[0].Speaker.Id);
-        Assert.Contains("既存要約テキスト", vm.Messages[0].Text);
-    }
-
-    [Fact]
     public async Task 引き継ぎ後の会議で最初の発言をするとCanAddMemberと参加ロックの変更通知が発火する()
     {
         using var dir = new TempDir();
@@ -787,5 +661,207 @@ public sealed class ContextMetricsAndSummaryTests
         Assert.False(vm.CanAddMember);
         Assert.False(vm.ClaudeMember.CanChangePresence);
         Assert.Contains(nameof(MainViewModel.CanAddMember), changedProps);
+    }
+
+    [Fact]
+    public void 会議のスターを保存しListMeetingsで読み込める()
+    {
+        using var dir = new TempDir();
+        var t = new DateTime(2026, 12, 19, 10, 0, 0);
+        var folder = Path.Combine(dir.Path, "20261219_100000", "スター検証");
+        MeetingStore.SaveState(Path.Combine(folder, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t,
+            Entries = new List<ChatEntry> { new(Participants.UserId, "テスト", t) },
+        });
+
+        Assert.False(MeetingStore.ListMeetings(dir.Path).Single().IsStarred);
+
+        MeetingStore.SetStarred(folder, true);
+        var starred = MeetingStore.ListMeetings(dir.Path).Single();
+        Assert.True(starred.IsStarred);
+        Assert.Equal("★", starred.StarGlyph);
+
+        MeetingStore.SetStarred(folder, false);
+        var unstarred = MeetingStore.ListMeetings(dir.Path).Single();
+        Assert.False(unstarred.IsStarred);
+        Assert.Equal("☆", unstarred.StarGlyph);
+    }
+
+    [Fact]
+    public void FilterForDisplayでスター付きが先頭になりstarredOnlyで絞り込める()
+    {
+        var t = new DateTime(2026, 12, 19, 10, 0, 0);
+        var newest = new SavedMeetingSummary("d/最新", "p1", "p1/log.md", t.AddHours(3), "最新", 1, true, IsStarred: false);
+        var middle = new SavedMeetingSummary("d/中間", "p2", "p2/log.md", t.AddHours(2), "中間", 1, true, IsStarred: false);
+        var oldStar = new SavedMeetingSummary("d/旧スター", "p3", "p3/log.md", t.AddHours(1), "旧スター", 1, true, IsStarred: true);
+        var handedOverStar = new SavedMeetingSummary("d/引継済スター", "p4", "p4/log.md", t, "引継済スター", 1, true, IsHandedOver: true, IsStarred: true);
+        var all = new[] { newest, middle, oldStar, handedOverStar };
+
+        // 通常表示(件数上限3): スター付き2件が先頭に入り、最新の未スター1件が続く
+        var (visible, hidden) = Views.PastMeetingsWindow.FilterForDisplay(all, hideScheduled: true, showAll: false, limit: 3);
+        Assert.Equal(new[] { "p3", "p4", "p1" }, visible.Select(m => m.FolderPath));
+        Assert.Equal(1, hidden);
+
+        // ★のみ表示: 引き継ぎ済みでも★なら表示され、未スターは出ない
+        var (onlyStars, starHidden) = Views.PastMeetingsWindow.FilterForDisplay(all, hideScheduled: true, showAll: false, limit: 3, starredOnly: true);
+        Assert.Equal(new[] { "p3", "p4" }, onlyStars.Select(m => m.FolderPath));
+        Assert.Equal(0, starHidden);
+
+        // 検索時もスター付きが先頭
+        var (searched, _) = Views.PastMeetingsWindow.FilterForDisplay(all, hideScheduled: true, showAll: false, query: "会議", textProvider: _ => "会議");
+        Assert.Equal(new[] { "p3", "p4", "p1", "p2" }, searched.Select(m => m.FolderPath));
+
+        // showAll 時もスター付きが先頭
+        var (shownAll, allHidden) = Views.PastMeetingsWindow.FilterForDisplay(all, hideScheduled: true, showAll: true);
+        Assert.Equal(new[] { "p3", "p4", "p1", "p2" }, shownAll.Select(m => m.FolderPath));
+        Assert.Equal(0, allHidden);
+
+        // starredOnly + query でもスター付きのみ絞り込まれる
+        var (starSearched, _) = Views.PastMeetingsWindow.FilterForDisplay(all, hideScheduled: true, showAll: false, query: "会議", textProvider: _ => "会議", starredOnly: true);
+        Assert.Equal(new[] { "p3", "p4" }, starSearched.Select(m => m.FolderPath));
+    }
+
+    [Fact]
+    public void TransferStarは同一フォルダや未スター元では何もしない()
+    {
+        using var dir = new TempDir();
+        var t = new DateTime(2026, 12, 19, 10, 0, 0);
+        var starredDir = Path.Combine(dir.Path, "20261219_100000", "スターあり");
+        MeetingStore.SaveState(Path.Combine(starredDir, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t,
+            IsStarred = true,
+            Entries = new List<ChatEntry> { new(Participants.UserId, "a", t) },
+        });
+        var plainDir = Path.Combine(dir.Path, "20261219_100500", "スターなし");
+        MeetingStore.SaveState(Path.Combine(plainDir, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t.AddMinutes(5),
+            IsStarred = false,
+            Entries = new List<ChatEntry> { new(Participants.UserId, "b", t.AddMinutes(5)) },
+        });
+
+        // 同一フォルダ(末尾区切り違い含む)では消さずにfalse
+        Assert.False(MeetingStore.TransferStar(starredDir, starredDir + Path.DirectorySeparatorChar));
+        Assert.True(MeetingStore.LoadState(starredDir).IsStarred);
+
+        // 元が未スターなら先を変更せずfalse
+        Assert.False(MeetingStore.TransferStar(plainDir, starredDir));
+        Assert.False(MeetingStore.LoadState(plainDir).IsStarred);
+        Assert.True(MeetingStore.LoadState(starredDir).IsStarred);
+    }
+
+    [Fact]
+    public async Task 要約引き継ぎで今の会議のスターが新会議へ移り旧会議から消える()
+    {
+        using var dir = new TempDir();
+        var count = 0;
+        IChatSession CreateSession(string? summary)
+        {
+            count++;
+            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"));
+            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
+            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
+            var log = new MarkdownLogWriter(Path.Combine(dir.Path, $"m{count}"), DateTime.Now);
+            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000, workDir: dir.Path, initialSummary: summary);
+        }
+
+        var summaryAgent = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("## 決定事項\n- 要約", "s1"));
+        var summaryService = new MeetingSummaryService(_ => summaryAgent);
+        var vm = new MainViewModel(
+            () => CreateSession(null),
+            summarySessionFactory: CreateSession,
+            summaryService: summaryService,
+            summarySettings: new SummarySettings(Enabled: true));
+
+        vm.Target = ChatTarget.Claude;
+        vm.InputText = "旧会議";
+        await vm.SendAsync();
+
+        var oldFolder = Path.GetDirectoryName(vm.LogPath)!;
+        MeetingStore.SetStarred(oldFolder, true);
+        Assert.True(MeetingStore.LoadState(oldFolder).IsStarred);
+
+        await vm.SummarizeAndNewMeetingAsync();
+
+        var newFolder = Path.GetDirectoryName(vm.LogPath)!;
+        Assert.NotEqual(oldFolder, newFolder);
+        Assert.False(MeetingStore.LoadState(oldFolder).IsStarred);
+        Assert.True(MeetingStore.LoadState(newFolder).IsStarred);
+
+        // 引き継ぎ後の新会議で発言して SaveState() が走ってもスターが消えないことを確認
+        vm.Target = ChatTarget.Claude;
+        vm.InputText = "新会議の発言";
+        await vm.SendAsync();
+        Assert.True(MeetingStore.LoadState(newFolder).IsStarred);
+    }
+
+    [Fact]
+    public void 引き継ぎ要約がある未発言の会議もスター付きでListMeetingsに表示される()
+    {
+        using var dir = new TempDir();
+        var t = new DateTime(2026, 12, 19, 22, 0, 0);
+        var handoverDir = Path.Combine(dir.Path, "20261219_220000", "引継未発言");
+        MeetingStore.SaveState(Path.Combine(handoverDir, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t,
+            InitialSummary = "## 決定事項\n- 要約テキスト",
+            IsStarred = true,
+            Entries = new List<ChatEntry>(),
+        });
+        var emptyDir = Path.Combine(dir.Path, "20261219_220100", "普通の空会議");
+        MeetingStore.SaveState(Path.Combine(emptyDir, MeetingStore.StateFileName), new MeetingState
+        {
+            StartedAt = t.AddMinutes(1),
+            IsStarred = false,
+            Entries = new List<ChatEntry>(),
+        });
+
+        var list = MeetingStore.ListMeetings(dir.Path);
+        Assert.Single(list);
+        Assert.Equal(handoverDir, list[0].FolderPath);
+        Assert.True(list[0].IsStarred);
+        Assert.Equal("（引き継ぎ済み・未発言）", list[0].Title);
+    }
+
+    [Fact]
+    public async Task 要約引き継ぎ時に仮名の会議フォルダがゴーストとして残らない()
+    {
+        using var dir = new TempDir();
+        var sessionDir = Path.Combine(dir.Path, "20261222_130000");
+        IChatSession CreateSession(string? summary)
+        {
+            var claude = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("c", "c1"));
+            var gemini = new FakeAgent(Participants.GeminiId, "Gemini", (_, _, _) => new AgentReply("g", "g1"));
+            var chappy = new FakeAgent(Participants.ChappyId, "Chappy", (_, _, _) => new AgentReply("p", "p1"));
+            var log = new MarkdownLogWriter(sessionDir, new DateTime(2026, 12, 22, 13, 0, 0));
+            return new ChatSession(new IChatAgent[] { claude, gemini, chappy }, log, 4000, workDir: dir.Path, initialSummary: summary);
+        }
+
+        var summaryAgent = new FakeAgent(Participants.ClaudeId, "Claude", (_, _, _) => new AgentReply("## 決定事項\n- 要約", "s1"));
+        var summaryService = new MeetingSummaryService(_ => summaryAgent);
+        var vm = new MainViewModel(
+            () => CreateSession(null),
+            summarySessionFactory: CreateSession,
+            summaryService: summaryService,
+            summarySettings: new SummarySettings(Enabled: true));
+        vm.RenameRoom("開発部屋");
+
+        // 権限引き継ぎが走るように書き込み可能・権限段階を上げた状態で引き継ぐ
+        var claudeMember = vm.Members.First(m => m.Participant.Id == Participants.ClaudeId);
+        claudeMember.SelectedLevelId = PermissionLevelOption.PartialId;
+
+        vm.Target = ChatTarget.Claude;
+        vm.InputText = "旧会議の発言";
+        await vm.SendAsync();
+
+        await vm.SummarizeAndNewMeetingAsync();
+
+        var ghostDir = Path.Combine(sessionDir, MarkdownLogWriter.DefaultFolderName);
+        var newFolder = Path.GetDirectoryName(vm.LogPath)!;
+        Assert.False(Directory.Exists(ghostDir));
+        Assert.NotEqual(MarkdownLogWriter.DefaultFolderName, Path.GetFileName(newFolder));
+        Assert.True(File.Exists(Path.Combine(newFolder, MeetingStore.StateFileName)));
     }
 }

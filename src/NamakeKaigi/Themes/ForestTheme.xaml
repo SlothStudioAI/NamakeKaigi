@@ -203,6 +203,8 @@
             <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource PopupBorderBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Normal"/>
             <Setter Property="Padding" Value="12,8"/>
             <Setter Property="HasDropShadow" Value="False"/>
             <Setter Property="Template">

@@ -186,6 +186,31 @@
                                 Style="{StaticResource PrimaryButton}" Padding="12,5" FontWeight="SemiBold"/>
                     </WrapPanel>
                 </DockPanel>
+                <Grid Margin="0,8,0,0" IsEnabled="{Binding CanEditFlow}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="1.1*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="1.2*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="今回の目的:" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
+                    <TextBox Grid.Column="1" Text="{Binding GroupTopic, UpdateSourceTrigger=PropertyChanged}"
+                             Padding="6,4"
+                             Background="{DynamicResource InputBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                             BorderBrush="{DynamicResource InputBorderBrush}"
+                             ToolTip="この輪のゴール・対象フォルダ・仕様書など（全工程の先頭に自動注入されます）"/>
+                    <TextBlock Grid.Column="3" Text="共有ボード(.md):" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
+                    <TextBox Grid.Column="4" Text="{Binding GroupSharedBoardPath, UpdateSourceTrigger=PropertyChanged}"
+                             Padding="6,4" Margin="0,0,6,0"
+                             Background="{DynamicResource InputBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                             BorderBrush="{DynamicResource InputBorderBrush}"
+                             ToolTip="全員が参照・追記する1枚のMarkdownパス（空のまま右のボタンを押すと自動作成します）"/>
+                    <Button Grid.Column="5" Content="作成 / 開く" Command="{Binding CreateOrOpenSharedBoardCommand}"
+                            Style="{StaticResource ThemedButton}" Padding="10,4"
+                            ToolTip="共有ボード(.md)を作成して開きます（パスが空なら自動生成）"/>
+                </Grid>
                 <TextBlock Text="⏸ 実行中・人の確認待ちの間は流れを変更できません。変更する場合は「🛑 実行を緊急停止」を押してください。"
                            Foreground="#38BDF8" FontSize="11.5" Margin="0,6,0,0">
                     <TextBlock.Style>
@@ -229,9 +254,9 @@
                     <Grid Width="460" Height="460">
                         <Canvas x:Name="CycleCanvas" Width="460" Height="460"/>
 
-                        <Border Width="168" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        <Border Width="188" HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Background="{DynamicResource MainBackgroundBrush}"
-                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="14" Padding="12,10">
+                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="14" Padding="10,10">
                             <StackPanel HorizontalAlignment="Center">
                                 <TextBlock Text="{Binding CenterTitle}" FontSize="12.5" FontWeight="Bold"
                                            TextAlignment="Center" TextWrapping="Wrap"/>
@@ -248,11 +273,24 @@
                                             </Style.Triggers>
                                         </Style>
                                     </StackPanel.Style>
+                                    <TextBox Text="{Binding ApprovalComment, UpdateSourceTrigger=PropertyChanged}"
+                                             Width="164" Padding="5,3" Margin="0,0,0,6" FontSize="10.5"
+                                             Background="{DynamicResource InputBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                                             BorderBrush="{DynamicResource InputBorderBrush}"
+                                             ToolTip="承認・差し戻し時に次工程へ伝えるコメント（任意）"/>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                        <Button Content="✔ 承認して次へ" Command="{Binding ApproveCommand}" Padding="8,4" Margin="0,0,6,0"
-                                                Background="#16A34A" Foreground="White" BorderThickness="0" FontSize="11" FontWeight="SemiBold" Cursor="Hand"/>
-                                        <Button Content="✖ 止める" Command="{Binding RejectCommand}" Padding="8,4"
-                                                Background="#DC2626" Foreground="White" BorderThickness="0" FontSize="11" Cursor="Hand"/>
+                                        <Button Content="✔ 承認して次へ" Command="{Binding ApproveCommand}" Padding="7,4" Margin="0,0,5,0"
+                                                Background="#16A34A" Foreground="White" BorderThickness="0" FontSize="10.5" FontWeight="SemiBold" Cursor="Hand"/>
+                                        <Button Content="✖ 止める" Command="{Binding RejectCommand}" Padding="7,4"
+                                                Background="#DC2626" Foreground="White" BorderThickness="0" FontSize="10.5" Cursor="Hand"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,5,0,0">
+                                        <Button Content="↩ やり直し" Command="{Binding RetryStepCommand}"
+                                                Style="{StaticResource ThemedButton}" Padding="6,3" Margin="0,0,5,0" FontSize="10"
+                                                ToolTip="この工程をやり直します"/>
+                                        <Button Content="⏮ 1つ前へ" Command="{Binding RewindPrevStepCommand}"
+                                                Style="{StaticResource ThemedButton}" Padding="6,3" FontSize="10"
+                                                ToolTip="1つ前の工程へ差し戻します"/>
                                     </StackPanel>
                                     <Button Content="📄 詳細・ログを見る" Command="{Binding OpenApprovalRoomCommand}"
                                             Style="{StaticResource ThemedButton}" Margin="0,6,0,0" Padding="8,4" FontSize="10.5"/>
@@ -281,10 +319,14 @@
                                 </Style.Triggers>
                             </Style>
                         </DockPanel.Style>
-                        <Button DockPanel.Dock="Right" Content="＋ 追加" Command="{Binding AddJobToGroupCommand}"
+                        <Button DockPanel.Dock="Right" Content="＋ 新しい工程" Click="OnAddNewStep"
+                                Style="{StaticResource PrimaryButton}" Padding="10,5" Margin="6,0,0,0"
+                                ToolTip="このグループ専用の新しい工程(AI・サブエージェント・指示書)を作成して追加します"/>
+                        <Button DockPanel.Dock="Right" Content="＋ 既存を追加" Command="{Binding AddJobToGroupCommand}"
                                 Style="{StaticResource ThemedButton}" Padding="10,5" Margin="6,0,0,0"
                                 Background="{DynamicResource MainBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
-                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
+                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                ToolTip="予約一覧にある既存タスクをこの工程に追加します"/>
                         <ComboBox ItemsSource="{Binding AvailableJobsToAdd}" DisplayMemberPath="Name"
                                   SelectedItem="{Binding SelectedJobToAdd}" Padding="6,4"/>
                     </DockPanel>
@@ -319,13 +361,29 @@
                                             </Grid.RowDefinitions>
                                             <DockPanel Grid.Row="0">
                                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                    <Button Content="編集" Click="OnEditStep" Tag="{Binding}" Style="{StaticResource ThemedButton}" Padding="6,1" Margin="0,0,3,0" FontSize="11"/>
                                                     <Button Content="↑" Click="OnMoveStepUp" Tag="{Binding}" Style="{StaticResource ThemedButton}" Padding="6,1" Margin="0,0,3,0" FontSize="11"/>
                                                     <Button Content="↓" Click="OnMoveStepDown" Tag="{Binding}" Style="{StaticResource ThemedButton}" Padding="6,1" Margin="0,0,3,0" FontSize="11"/>
                                                     <Button Content="外す" Click="OnRemoveStep" Tag="{Binding}" Style="{StaticResource ThemedButton}" Padding="6,1" FontSize="11"/>
                                                 </StackPanel>
-                                                <TextBlock FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                                                    <Run Text="{Binding Order, Mode=OneWay}"/><Run Text=". "/><Run Text="{Binding Name, Mode=OneWay}"/>
-                                                </TextBlock>
+                                                <StackPanel>
+                                                    <TextBlock FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                                                        <Run Text="{Binding Order, Mode=OneWay}"/><Run Text=". "/><Run Text="{Binding Name, Mode=OneWay}"/>
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding StepTagText}" FontSize="10.5" Foreground="{DynamicResource AccentGreenBrush}"
+                                                               Margin="0,1,0,0" TextTrimming="CharacterEllipsis">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding StepTagText}" Value="">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </StackPanel>
                                             </DockPanel>
                                             <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,5,0,0">
                                                 <CheckBox Content="実行する" IsChecked="{Binding Enabled}"

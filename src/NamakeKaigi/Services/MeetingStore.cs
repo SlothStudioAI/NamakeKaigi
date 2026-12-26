@@ -111,10 +111,12 @@ public static class MeetingStore
         foreach (var dir in candidates)
         {
             var state = LoadState(dir);
-            if (state.Entries.Count == 0) continue; // 空の会議は一覧に出さない
+            var hasInitialSummary = !string.IsNullOrWhiteSpace(state.InitialSummary);
+            if (state.Entries.Count == 0 && !hasInitialSummary) continue; // 空の会議は一覧に出さない(引き継ぎ要約ありは未発言でも表示する)
 
-            var lastUser = state.Entries.LastOrDefault(e => e.SpeakerId == Participants.UserId)?.Text
-                           ?? state.Entries[^1].Text;
+            var lastUser = state.Entries.Count > 0
+                ? state.Entries.LastOrDefault(e => e.SpeakerId == Participants.UserId)?.Text ?? state.Entries[^1].Text
+                : "（引き継ぎ済み・未発言）";
             var oneLine = lastUser.Replace("\r", " ").Replace("\n", " ").Trim();
             if (oneLine.Length > 42) oneLine = oneLine[..42] + "…";
 
@@ -133,8 +135,9 @@ public static class MeetingStore
                 hasConvId,
                 isScheduled,
                 hasSummary,
-                state.IsHandedOver);
-            items.Add((summary, !string.IsNullOrWhiteSpace(state.InitialSummary), state.SuppressAutoHandoverHide));
+                state.IsHandedOver,
+                state.IsStarred);
+            items.Add((summary, hasInitialSummary, state.SuppressAutoHandoverHide));
         }
 
         // 新しい順に並べてから、引き継ぎ元になっている旧世代を判定する
@@ -186,6 +189,45 @@ public static class MeetingStore
             IsHandedOver = isHandedOver,
             SuppressAutoHandoverHide = suppressAutoHide,
         });
+    }
+
+    /// <summary>会議のスター(お気に入り)状態を変更する。</summary>
+    /// <param name="folderPath">会議フォルダのパス</param>
+    /// <param name="isStarred">スターを付けるならtrue、外すならfalse</param>
+    public static void SetStarred(string? folderPath, bool isStarred)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath)) return;
+        var statePath = Path.Combine(folderPath, StateFileName);
+        if (!File.Exists(statePath)) return;
+        var state = LoadState(folderPath);
+        if (state.IsStarred == isStarred) return;
+        SaveState(statePath, state with { IsStarred = isStarred });
+    }
+
+    /// <summary>
+    /// 要約引き継ぎ時に、元の会議がスター付きなら新しい会議へスターを引き継ぎ、元の会議のスターを消す。
+    /// </summary>
+    /// <param name="fromFolderPath">引き継ぎ元の会議フォルダ</param>
+    /// <param name="toFolderPath">引き継ぎ先の新しい会議フォルダ</param>
+    /// <returns>スターを引き継いだ場合はtrue</returns>
+    public static bool TransferStar(string? fromFolderPath, string? toFolderPath)
+    {
+        if (string.IsNullOrWhiteSpace(fromFolderPath) || string.IsNullOrWhiteSpace(toFolderPath)) return false;
+        if (!Directory.Exists(fromFolderPath) || !Directory.Exists(toFolderPath)) return false;
+        var normalizedFrom = Path.GetFullPath(fromFolderPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalizedTo = Path.GetFullPath(toFolderPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.Equals(normalizedFrom, normalizedTo, StringComparison.OrdinalIgnoreCase)) return false;
+        var fromStatePath = Path.Combine(normalizedFrom, StateFileName);
+        var toStatePath = Path.Combine(normalizedTo, StateFileName);
+        if (!File.Exists(fromStatePath) || !File.Exists(toStatePath)) return false;
+
+        var fromState = LoadState(normalizedFrom);
+        if (!fromState.IsStarred) return false;
+
+        var toState = LoadState(normalizedTo);
+        if (!toState.IsStarred) SaveState(toStatePath, toState with { IsStarred = true });
+        SaveState(fromStatePath, fromState with { IsStarred = false });
+        return true;
     }
 
     /// <summary>検索用に会議フォルダ内のテキスト(会議名・要約・ログ)をまとめて読み取る。</summary>

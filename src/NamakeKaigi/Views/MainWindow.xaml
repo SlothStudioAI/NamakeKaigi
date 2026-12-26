@@ -5,7 +5,7 @@
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         xmlns:vm="clr-namespace:NamakeKaigi.ViewModels"
         xmlns:views="clr-namespace:NamakeKaigi.Views"
-        Title="{Binding AppTitle, FallbackValue=NamakeKaigi}" Width="1040" Height="720" MinWidth="720" MinHeight="480"
+        Title="{Binding WindowTitle, FallbackValue=NamakeKaigi}" Width="1040" Height="720" MinWidth="720" MinHeight="480"
         Background="{DynamicResource MainBackgroundBrush}"
         FontFamily="Yu Gothic UI, Segoe UI, Meiryo" FontSize="14"
         Icon="pack://application:,,,/NamakeKaigi;component/Assets/namake_icon.png">
@@ -61,6 +61,10 @@
                             Style="{StaticResource TitleBarNavButton}"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
                             ToolTip="AIごとのメンバーと、行動ルールを見ます(会議には参加しません)"/>
+                    <Button x:Name="MonitorButton" Content="モニター" Tag="&#xE7F4;" Click="OnOpenMonitor"
+                            Style="{StaticResource TitleBarNavButton}" Visibility="Collapsed"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                            ToolTip="Webやドキュメントを共有し、承認付きでJSを実行できるモニターを開きます"/>
                     <Button x:Name="SettingsButton" Content="設定" Tag="&#xE713;" Click="OnOpenSettings"
                             Style="{StaticResource TitleBarNavButton}" Margin="0,0,10,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
@@ -75,6 +79,7 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <Image Grid.Column="0" Source="pack://application:,,,/NamakeKaigi;component/Assets/namake_icon.png" Width="20" Height="20"
@@ -84,6 +89,12 @@
                     <TextBlock Grid.Column="2" Text="{Binding WindowHeaderVersion}" Foreground="{DynamicResource TitleBarTextBrush}"
                                Opacity="0.6" FontSize="11" Margin="8,1,0,0" VerticalAlignment="Center"
                                TextTrimming="None" TextWrapping="NoWrap" ClipToBounds="True"/>
+                    <Border Grid.Column="3" HorizontalAlignment="Left" VerticalAlignment="Center"
+                            Margin="8,0,0,0" Padding="5,1" CornerRadius="4" Background="#D97706"
+                            Visibility="{Binding IsDebugBuild, Converter={StaticResource BoolToVisibility}}"
+                            ToolTip="Debugビルドで起動中です">
+                        <TextBlock Text="DEBUG" Foreground="White" FontSize="10" FontWeight="Bold"/>
+                    </Border>
                 </Grid>
             </DockPanel>
         </Border>
@@ -572,9 +583,16 @@
                             <Button x:Name="AutoRunDetailButton" Content="詳細" Click="OnAutoRunDetail"
                                     Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="8,0,0,0" Padding="8,3" FontSize="11"
                                     ToolTip="会話ログと状態の詳細を別ウィンドウで開きます"/>
+                            <TextBox x:Name="AutoRunCommentBox" Visibility="Collapsed" Width="130" Margin="6,0,0,0" Padding="5,2" FontSize="11"
+                                     Background="{DynamicResource InputBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                                     BorderBrush="{DynamicResource InputBorderBrush}"
+                                     ToolTip="承認・やり直し時に次工程へ伝えるコメント（任意）"/>
                             <Button x:Name="AutoRunApproveButton" Content="▶ 承認" Click="OnAutoRunApprove"
                                     Style="{StaticResource PrimaryButton}" Visibility="Collapsed" Margin="6,0,0,0" Padding="8,3" FontSize="11"
                                     ToolTip="承認して次の工程へ進みます"/>
+                            <Button x:Name="AutoRunRetryButton" Content="↩ 再実行" Click="OnAutoRunRetry"
+                                    Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="4,0,0,0" Padding="8,3" FontSize="11"
+                                    ToolTip="この工程をやり直します"/>
                             <Button x:Name="AutoRunStopButton" Content="✕ 停止" Click="OnAutoRunStop"
                                     Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="4,0,0,0" Padding="8,3" FontSize="11"
                                     ToolTip="この輪を停止します"/>

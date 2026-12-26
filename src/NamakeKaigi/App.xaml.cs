@@ -254,6 +254,7 @@ public partial class App : Application
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
                 LoadLocations = () => SettingsLoader.LoadPaths(defaultsPath, settingsPath),
                 SaveLocations = paths => SettingsLoader.SavePaths(defaultsPath, settingsPath, paths),
+                MonitorSettings = settings.Monitor,
             };
             rooms.CurrentChanged += room =>
             {
@@ -265,7 +266,13 @@ public partial class App : Application
             // 予約(定期実行)は、保存ファイルの場所が設定されているときだけ使う。時刻は、保存ファイルの間隔で見に行く
             if (!string.IsNullOrWhiteSpace(settings.ScheduleFile))
             {
-                var schedule = new ScheduleViewModel(rooms, new ScheduleStore(settings.ScheduleFile), () => DateTime.Now);
+                var schedule = new ScheduleViewModel(
+                    rooms,
+                    new ScheduleStore(settings.ScheduleFile),
+                    () => DateTime.Now,
+                    () => rooms.Current.WorkDir,
+                    () => RosterScanner.Scan(rosterSettings, rooms.Current.WorkDir,
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
                 window.Schedule = schedule;
                 _scheduleTimer = new System.Windows.Threading.DispatcherTimer
                 {

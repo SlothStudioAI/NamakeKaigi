@@ -571,4 +571,30 @@ public class MainWindowRenderTests
             win.Close();
         });
     }
+
+    [Fact]
+    public void 過去の会議一覧ダイアログを狭い幅で描画し_バッジ見切れと横スクロールバーがない()
+    {
+        var baseTime = new DateTime(2026, 12, 20, 10, 1, 0);
+        var meetings = Enumerable.Range(0, 10)
+            .Select(i => new SavedMeetingSummary(
+                FolderName: $"会議_{i}",
+                FolderPath: $@"C:\dummy\20261220_100100\会議_{i}",
+                LogPath: $@"C:\dummy\20261220_100100\会議_{i}\log.md",
+                StartedAt: baseTime.AddHours(-i),
+                Title: i % 2 == 0
+                    ? "長いタイトルのテストです。狭いウィンドウ幅でも右端のバッジが見切れずに表示されることを確認します。"
+                    : "（引き継ぎ済み・未発言）",
+                MessageCount: i % 2 == 0 ? 10 + i : 0,
+                HasConversationId: i % 2 == 0,
+                IsStarred: i < 4))
+            .ToList();
+
+        var png = RenderWindow(
+            () => new PastMeetingsWindow(meetings, _ => { }),
+            new Size(620, 420),
+            "past_meetings_narrow.png");
+
+        Assert.True(new FileInfo(png).Length > 10_000);
+    }
 }

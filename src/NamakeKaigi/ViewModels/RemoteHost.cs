@@ -31,15 +31,37 @@ public sealed class RemoteHost : IRemoteHost
             var messages = all.Skip(skip).Select((m, i) => new RemoteMessage(
                 skip + i, m.Speaker.Id, m.DisplayName, m.TimeText, m.Text,
                 m.IsUser, m.IsError, m.IsStreaming, m.IsStreaming ? m.StatusLine : "")).ToList();
-            return new RemoteSnapshot(room.RoomTitle, room.IsBusy, messages);
+            var rooms = _rooms.TabItems
+                .Select((r, i) => new RemoteRoomInfo(i, r.RoomTitle, ReferenceEquals(r, room), r.IsBusy))
+                .ToList();
+            return new RemoteSnapshot(room.RoomTitle, room.IsBusy, messages, rooms);
         }).Task;
 
     /// <inheritdoc />
     public Task<bool> SendAsync(string text) =>
         _dispatcher.InvokeAsync(() =>
         {
+            if (!_rooms.Current.HasWorkDir) return false;
             // 返答の完了(数分かかる)は待たない。失敗は、画面側のエラーの吹き出しになる
             _ = _rooms.Current.SendRemoteAsync(text);
+            return true;
+        }).Task;
+
+    /// <inheritdoc />
+    public Task<bool> SwitchRoomAsync(int index) =>
+        _dispatcher.InvokeAsync(() =>
+        {
+            if (index < 0 || index >= _rooms.TabItems.Count) return false;
+            _rooms.Select(_rooms.TabItems[index]);
+            return true;
+        }).Task;
+
+    /// <inheritdoc />
+    public Task<bool> SendWithFilesAsync(string text, IReadOnlyList<string> filePaths) =>
+        _dispatcher.InvokeAsync(() =>
+        {
+            if (!_rooms.Current.HasWorkDir) return false;
+            _ = _rooms.Current.SendRemoteAsync(text, filePaths);
             return true;
         }).Task;
 }

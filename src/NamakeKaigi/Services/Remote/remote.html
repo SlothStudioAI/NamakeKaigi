@@ -9,9 +9,10 @@
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif; background: #f3f1ea; color: #222;
          display: flex; flex-direction: column; height: 100dvh; }
-  header { padding: 10px 14px; background: #3b5a3a; color: #fff; display: flex; justify-content: space-between; align-items: center; }
+  header { padding: 10px 14px; background: #3b5a3a; color: #fff; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   header .room { font-weight: 600; }
-  header .state { font-size: 12px; opacity: .85; }
+  header .room-select { display: none; font: inherit; font-size: 13px; padding: 3px 6px; border-radius: 6px; border: 1px solid #ffffff55; background: #2d462c; color: #fff; max-width: 58%; }
+  header .state { font-size: 12px; opacity: .85; white-space: nowrap; }
   #list { flex: 1; overflow-y: auto; padding: 10px; }
   .msg { max-width: 92%; margin: 8px 0; padding: 8px 12px; border-radius: 14px; background: #fff; box-shadow: 0 1px 2px #0002; }
   .msg.user { margin-left: auto; background: #d9ecd0; }
@@ -19,23 +20,31 @@
   .msg .who { font-size: 12px; color: #666; margin-bottom: 2px; }
   .msg .body { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
   .msg .status { font-size: 12px; color: #888; margin-top: 4px; }
-  form { display: flex; gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: #e6e3d8; }
+  form { display: flex; gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: #e6e3d8; align-items: center; }
+  .attach-btn { display: none; cursor: pointer; padding: 6px 10px; border-radius: 10px; background: #fff; border: 1px solid #bbb; font-size: 14px; white-space: nowrap; }
+  .attach-btn input { display: none; }
   textarea { flex: 1; resize: none; font: inherit; padding: 8px; border-radius: 10px; border: 1px solid #bbb; height: 3.2em; }
-  button { font: inherit; padding: 0 18px; border: 0; border-radius: 10px; background: #3b5a3a; color: #fff; }
+  button { font: inherit; padding: 0 18px; border: 0; border-radius: 10px; background: #3b5a3a; color: #fff; height: 3.2em; }
   button:disabled { opacity: .5; }
   #note { padding: 4px 12px; font-size: 12px; color: #a33; min-height: 1.4em; }
   @media (prefers-color-scheme: dark) {
     body { background: #1c1f1b; color: #e8e8e8; }
     .msg { background: #2a2e28; } .msg.user { background: #34502f; } .msg.error { background: #5a2b27; }
     .msg .who, .msg .status { color: #aaa; } form { background: #252822; } textarea { background: #1c1f1b; color: #eee; border-color: #555; }
+    .attach-btn { background: #1c1f1b; color: #eee; border-color: #555; }
   }
 </style>
 </head>
 <body>
-<header><span class="room" id="room">ナマケ会議</span><span class="state" id="state">接続中…</span></header>
+<header>
+  <span class="room" id="room">ナマケ会議</span>
+  <select class="room-select" id="roomSelect"></select>
+  <span class="state" id="state">接続中…</span>
+</header>
 <div id="list"></div>
 <div id="note"></div>
 <form id="form">
+  <label class="attach-btn" id="attachWrap" title="ファイルを添付">📎<span id="fileCount"></span><input id="files" type="file" multiple></label>
   <textarea id="text" placeholder="発言を入力(先頭の「ジェミ、」などで宛先を切り替え)"></textarea>
   <button id="send" type="submit">送信</button>
 </form>
@@ -44,6 +53,8 @@ const POLL_MS = __POLL_MS__;
 const token = new URLSearchParams(location.search).get('t') || '';
 const $ = id => document.getElementById(id);
 let lastJson = '';
+let lastRoomsJson = '';
+let pollSeq = 0;
 
 function render(snap) {
   const json = JSON.stringify(snap);
@@ -51,7 +62,27 @@ function render(snap) {
   lastJson = json;
   const list = $('list');
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
-  $('room').textContent = snap.room || 'ナマケ会議';
+  const allowRoom = !!snap.allowRoomSwitch && Array.isArray(snap.rooms) && snap.rooms.length > 0;
+  $('room').style.display = allowRoom ? 'none' : '';
+  $('roomSelect').style.display = allowRoom ? 'inline-block' : 'none';
+  if (allowRoom) {
+    const sel = $('roomSelect');
+    const roomsJson = JSON.stringify(snap.rooms);
+    if (roomsJson !== lastRoomsJson && document.activeElement !== sel) {
+      lastRoomsJson = roomsJson;
+      sel.replaceChildren(...snap.rooms.map(rm => {
+        const opt = document.createElement('option');
+        opt.value = String(rm.index);
+        opt.textContent = (rm.isBusy ? '● ' : '') + rm.title;
+        opt.selected = !!rm.isCurrent;
+        return opt;
+      }));
+    }
+  } else {
+    lastRoomsJson = '';
+    $('room').textContent = snap.room || 'ナマケ会議';
+  }
+  $('attachWrap').style.display = snap.allowFileUpload ? 'inline-flex' : 'none';
   $('state').textContent = snap.busy ? '返答中…' : '待機中';
   list.replaceChildren(...snap.messages.map(m => {
     const div = document.createElement('div');
@@ -65,12 +96,36 @@ function render(snap) {
   if (nearBottom) list.scrollTop = list.scrollHeight;
 }
 
+$('roomSelect').addEventListener('change', async e => {
+  const index = Number(e.target.value);
+  try {
+    const r = await fetch('/api/room', { method: 'POST', headers: { 'X-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ index }) });
+    if (r.ok) { lastJson = ''; lastRoomsJson = ''; await pollOnce(); }
+    else $('note').textContent = '部屋を切り替えられませんでした(' + r.status + ')';
+  } catch (err) { $('note').textContent = '部屋を切り替えられませんでした'; }
+});
+
+$('files').addEventListener('change', () => {
+  const n = $('files').files.length;
+  $('fileCount').textContent = n > 0 ? ' ' + n : '';
+});
+
+async function pollOnce() {
+  const seq = ++pollSeq;
+  const r = await fetch('/api/state', { headers: { 'X-Token': token }, cache: 'no-store' });
+  if (seq !== pollSeq) return true;
+  if (r.status === 401) { $('state').textContent = '合言葉が違います'; return false; }
+  const data = await r.json();
+  if (seq !== pollSeq) return true;
+  render(data);
+  $('note').textContent = '';
+  return true;
+}
+
 async function poll() {
   try {
-    const r = await fetch('/api/state', { headers: { 'X-Token': token }, cache: 'no-store' });
-    if (r.status === 401) { $('state').textContent = '合言葉が違います'; return; }
-    render(await r.json());
-    $('note').textContent = '';
+    const ok = await pollOnce();
+    if (!ok) return;
   } catch (e) { $('state').textContent = 'つながりません(PCとTailscaleを確認)'; }
   setTimeout(poll, POLL_MS);
 }
@@ -78,14 +133,26 @@ async function poll() {
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const text = $('text').value.trim();
-  if (!text) return;
+  const files = $('files').files;
+  if (!text && files.length === 0) return;
   $('send').disabled = true;
   try {
-    const r = await fetch('/api/send', { method: 'POST', headers: { 'X-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
-    if (r.ok) { $('text').value = ''; $('note').textContent = ''; lastJson = ''; }
-    else $('note').textContent = r.status === 409 ? 'いまは送れません(PC側の会議を確認)' : '送れませんでした(' + r.status + ')';
+    let r;
+    if (files.length > 0) {
+      const fd = new FormData();
+      fd.append('text', text);
+      for (const f of files) fd.append('files', f);
+      r = await fetch('/api/upload', { method: 'POST', headers: { 'X-Token': token }, body: fd });
+    } else {
+      r = await fetch('/api/send', { method: 'POST', headers: { 'X-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    }
+    if (r.ok) { $('text').value = ''; $('files').value = ''; $('fileCount').textContent = ''; $('note').textContent = ''; lastJson = ''; }
+    else {
+      const msg = (await r.text().catch(() => '')).trim();
+      $('note').textContent = r.status === 409 ? 'いまは送れません(PC側の会議を確認)' : (msg || '送れませんでした(' + r.status + ')');
+    }
   } catch (e) { $('note').textContent = '送れませんでした(つながりません)'; }
-  $('send').disabled = false;
+  finally { $('send').disabled = false; }
 });
 poll();
 </script>

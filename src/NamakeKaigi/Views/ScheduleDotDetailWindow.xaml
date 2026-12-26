@@ -76,19 +76,35 @@
         </Border>
 
         <!-- フッター: HITL承認・中断・ループ設定・閉じる -->
-        <DockPanel Grid.Row="2" Margin="0,12,0,0">
-            <Button DockPanel.Dock="Left" Content="ループ設定を開く" Click="OnOpenCycle"
-                    Style="{StaticResource ThemedButton}" Padding="12,7"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="CancelRunButton" Content="■ 中断" Click="OnCancelRun"
-                        Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="14,7"
-                        Foreground="White" Background="{DynamicResource DangerTextBrush}" BorderThickness="0"/>
-                <Button x:Name="StopHitlButton" Content="✕ この輪を停止" Click="OnStopHitl"
-                        Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="14,7"/>
-                <Button x:Name="ApproveHitlButton" Content="▶ 承認して次へ" Click="OnApproveHitl"
-                        Style="{StaticResource PrimaryButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="16,7"/>
-                <Button Content="閉じる" Click="OnClose" Style="{StaticResource ThemedButton}" Padding="16,7"/>
-            </StackPanel>
-        </DockPanel>
+        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+            <DockPanel x:Name="ApprovalCommentPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                <TextBlock DockPanel.Dock="Left" Text="承認・差し戻しコメント:" VerticalAlignment="Center" Margin="0,0,8,0"
+                           FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                <TextBox x:Name="ApprovalCommentBox" Padding="8,5"
+                         Background="{DynamicResource InputBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                         BorderBrush="{DynamicResource InputBorderBrush}"
+                         ToolTip="承認や差し戻しの際に次の担当へ伝える指示やメモ（任意）"/>
+            </DockPanel>
+            <DockPanel>
+                <Button DockPanel.Dock="Left" Content="ループ設定を開く" Click="OnOpenCycle"
+                        Style="{StaticResource ThemedButton}" Padding="12,7"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelRunButton" Content="■ 中断" Click="OnCancelRun"
+                            Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="14,7"
+                            Foreground="White" Background="{DynamicResource DangerTextBrush}" BorderThickness="0"/>
+                    <Button x:Name="RewindPrevHitlButton" Content="⏮ 1つ前へ" Click="OnRewindPrevHitl"
+                            Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="12,7"
+                            ToolTip="1つ前の工程へ差し戻します"/>
+                    <Button x:Name="RetryHitlButton" Content="↩ やり直し" Click="OnRetryHitl"
+                            Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="12,7"
+                            ToolTip="この工程をやり直します"/>
+                    <Button x:Name="StopHitlButton" Content="✕ この輪を停止" Click="OnStopHitl"
+                            Style="{StaticResource ThemedButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="14,7"/>
+                    <Button x:Name="ApproveHitlButton" Content="▶ 承認して次へ" Click="OnApproveHitl"
+                            Style="{StaticResource PrimaryButton}" Visibility="Collapsed" Margin="0,0,8,0" Padding="16,7"/>
+                    <Button Content="閉じる" Click="OnClose" Style="{StaticResource ThemedButton}" Padding="16,7"/>
+                </StackPanel>
+            </DockPanel>
+        </StackPanel>
     </Grid>
 </Window>

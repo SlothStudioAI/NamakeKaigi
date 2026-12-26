@@ -192,7 +192,8 @@ public sealed class MeetingSummaryService
         sb.AppendLine();
         if (!string.IsNullOrWhiteSpace(title))
         {
-            sb.AppendLine($"会議タイトル: {title.Trim()}");
+            sb.AppendLine($"会議タイトル（部屋名）: {title.Trim()}");
+            sb.AppendLine("※この部屋の役割・議題の範囲に絞って要約し、他の部屋の話題や前提と混ぜないでください。");
             sb.AppendLine();
         }
         sb.AppendLine("=== 会議ログ ===");

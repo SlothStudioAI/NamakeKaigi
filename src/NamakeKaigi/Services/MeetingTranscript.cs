@@ -59,8 +59,9 @@ public sealed class MeetingTranscript
     /// </remarks>
     /// <param name="agentId">AIの識別名</param>
     /// <param name="maxChars">文章の上限(目安。省略の印を含めて収める)</param>
+    /// <param name="logPath">省略時に案内する会議ログ(log.md)のパス(省略時は従来の短い注記)</param>
     /// <returns>(整形した未読発言, 既読にするときの位置)</returns>
-    public (string Text, int UpTo) PeekUnseen(string agentId, int maxChars)
+    public (string Text, int UpTo) PeekUnseen(string agentId, int maxChars, string? logPath = null)
     {
         lock (_lock)
         {
@@ -69,12 +70,15 @@ public sealed class MeetingTranscript
                 .Where(e => e.SpeakerId != agentId)
                 .Select(e => (Label: $"【{Participants.Get(e.SpeakerId).LogName}】", Body: e.Text.Trim()))
                 .ToList();
-            var text = Fit(items, maxChars);
+            var note = string.IsNullOrWhiteSpace(logPath)
+                ? TruncatedNote
+                : $"…(長いため省略。全文は {logPath} を参照)";
+            var text = Fit(items, maxChars, note);
             return (text, _entries.Count);
         }
     }
 
-    /// <summary>省略したときに、発言の終わりに付ける印。</summary>
+    /// <summary>省略したときに、発言の終わりに付ける印(ログパス未指定時)。</summary>
     private const string TruncatedNote = "…(長いため省略)";
 
     /// <summary>古い発言を外す前に、1件ぶんとして最低限残したい本文の長さ。</summary>
@@ -83,29 +87,30 @@ public sealed class MeetingTranscript
     /// <summary>発言の並びを、上限に収まる文章にする。</summary>
     /// <param name="items">(名札, 本文)の並び(古い順)</param>
     /// <param name="maxChars">文章の上限</param>
+    /// <param name="truncatedNote">省略時に末尾へ付ける注記</param>
     /// <returns>整形した文章</returns>
-    private static string Fit(List<(string Label, string Body)> items, int maxChars)
+    private static string Fit(List<(string Label, string Body)> items, int maxChars, string truncatedNote)
     {
         const string separator = "\n\n";
         var prefix = "";
         if (items.Sum(i => i.Label.Length + i.Body.Length) + Math.Max(0, items.Count - 1) * separator.Length > maxChars)
         {
             var droppedOld = false;
-            while (items.Count > 1 && BodyBudget(items, maxChars) < items.Count * MinBodyShare)
+            while (items.Count > 1 && BodyBudget(items, maxChars, truncatedNote.Length) < items.Count * MinBodyShare)
             {
                 items.RemoveAt(0);
                 droppedOld = true;
             }
             if (droppedOld) prefix = "(古い発言は省略)" + separator;
-            var cap = FindBodyCap(items.Select(i => i.Body.Length), Math.Max(BodyBudget(items, maxChars), 0));
-            items = items.Select(i => i.Body.Length > cap ? (i.Label, CutHead(i.Body, cap) + TruncatedNote) : i).ToList();
+            var cap = FindBodyCap(items.Select(i => i.Body.Length), Math.Max(BodyBudget(items, maxChars, truncatedNote.Length), 0));
+            items = items.Select(i => i.Body.Length > cap ? (i.Label, CutHead(i.Body, cap) + truncatedNote) : i).ToList();
         }
         return prefix + string.Join(separator, items.Select(i => i.Label + i.Body));
     }
 
     /// <summary>名札・区切り・省略の印を引いた、本文に使える長さ。</summary>
-    private static int BodyBudget(List<(string Label, string Body)> items, int maxChars) =>
-        maxChars - items.Sum(i => i.Label.Length) - Math.Max(0, items.Count - 1) * 2 - items.Count * TruncatedNote.Length;
+    private static int BodyBudget(List<(string Label, string Body)> items, int maxChars, int truncatedNoteLength) =>
+        maxChars - items.Sum(i => i.Label.Length) - Math.Max(0, items.Count - 1) * 2 - items.Count * truncatedNoteLength;
 
     /// <summary>本文の合計が予算に収まるように、1件あたりの長さの上限を求める(短い発言は削らず、余りを長い発言で分ける)。</summary>
     private static int FindBodyCap(IEnumerable<int> lengths, int budget)

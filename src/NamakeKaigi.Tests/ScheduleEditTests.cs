@@ -247,6 +247,32 @@ public class ScheduleEditTests : IDisposable
         Assert.False(editor.IsIndividualCronEnabled);
         Assert.Equal("", editor.ValidationError);
     }
+
+    [Fact]
+    public void AgyClaudeのモデル一覧が表示され_保存済みモデルが保持される()
+    {
+        IReadOnlyList<ModelOption> AgyModels(string agentId) => agentId == Participants.AgyClaudeId
+            ? new[] { new ModelOption("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)") }
+            : Models(agentId);
+
+        var editor = new ScheduleEditViewModel(null, () => _now, AgyModels);
+        Assert.Contains(editor.AgentOptions, a => a.Id == Participants.AgyClaudeId);
+
+        editor.SelectedAgentId = Participants.AgyClaudeId;
+        Assert.True(editor.CanChooseModel);
+        Assert.Contains(editor.ModelChoices, c => c.Value == "");
+        Assert.Contains(editor.ModelChoices, c => c.Value == "claude-sonnet-5-5-medium");
+
+        var stepEditor = new StepEditViewModel(
+            Job("s1") with { Agent = Participants.AgyClaudeId, Model = "claude-legacy-x" },
+            "開発",
+            AgyModels,
+            id => id,
+            Array.Empty<RosterMember>(),
+            Array.Empty<InstructionFile>());
+        Assert.Contains(stepEditor.ModelOptions, c => c.Value == "claude-legacy-x");
+        Assert.Equal("claude-legacy-x", stepEditor.SelectedModel.Value);
+    }
 }
 
 internal static class ObjectExtensions

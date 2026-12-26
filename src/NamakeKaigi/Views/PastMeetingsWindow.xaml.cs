@@ -13,57 +13,62 @@ public partial class PastMeetingsWindow : Window
 
     private List<SavedMeetingSummary> _allMeetings;
     private readonly Action<SavedMeetingSummary> _onSelected;
-    private readonly Func<SavedMeetingSummary, Task>? _onOpenWithSummary;
-    private readonly bool _canSummarize;
     private readonly Dictionary<string, string> _searchTextCache = new();
-    private bool _isBusy;
     private bool _showAll;
 
     /// <summary>過去の会議一覧ダイアログを作る。</summary>
     /// <param name="meetings">過去の会議一覧(新しい順)</param>
     /// <param name="onSelected">「そのまま開く」が選ばれたときに呼ぶ処理</param>
-    /// <param name="onOpenWithSummary">「要約を引き継いで新しく開く」が選ばれたときに呼ぶ処理(省略可)</param>
-    /// <param name="canSummarize">要約生成機能が有効か</param>
     public PastMeetingsWindow(
         IReadOnlyList<SavedMeetingSummary> meetings,
-        Action<SavedMeetingSummary> onSelected,
-        Func<SavedMeetingSummary, Task>? onOpenWithSummary = null,
-        bool canSummarize = true)
+        Action<SavedMeetingSummary> onSelected)
     {
         _allMeetings = meetings.ToList();
         _onSelected = onSelected;
-        _onOpenWithSummary = onOpenWithSummary;
-        _canSummarize = canSummarize;
         InitializeComponent();
-        if (_onOpenWithSummary is null) OpenWithSummaryButton.Visibility = Visibility.Collapsed;
         ApplyFilter();
     }
 
-    /// <summary>一覧に表示する会議リストと非表示件数を計算する(通常は1世代目・最大20件、検索時は全対象から絞り込む)。</summary>
+    /// <summary>一覧に表示する会議リストと非表示件数を計算する(スター付きを先頭にし、通常は1世代目・最大20件、検索・★のみ表示時は全対象から絞り込む)。</summary>
     public static (IReadOnlyList<SavedMeetingSummary> Visible, int HiddenCount) FilterForDisplay(
         IReadOnlyList<SavedMeetingSummary> all,
         bool hideScheduled,
         bool showAll,
         int limit = DefaultDisplayLimit,
         string? query = null,
-        Func<SavedMeetingSummary, string>? textProvider = null)
+        Func<SavedMeetingSummary, string>? textProvider = null,
+        bool starredOnly = false)
     {
         var baseList = hideScheduled ? all.Where(m => !m.IsScheduled).ToList() : all.ToList();
+        if (starredOnly)
+            baseList = baseList.Where(m => m.IsStarred).ToList();
+
         var terms = (query ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (terms.Length > 0)
         {
             var getText = textProvider ?? Services.MeetingStore.ReadSearchableText;
-            var matched = baseList.Where(m =>
-            {
-                var text = getText(m);
-                return terms.All(t => text.Contains(t, StringComparison.OrdinalIgnoreCase));
-            }).ToList();
+            var matched = baseList
+                .Where(m =>
+                {
+                    var text = getText(m);
+                    return terms.All(t => text.Contains(t, StringComparison.OrdinalIgnoreCase));
+                })
+                .OrderByDescending(m => m.IsStarred)
+                .ToList();
             return (matched, 0);
         }
 
-        if (showAll) return (baseList, 0);
+        if (starredOnly)
+            return (baseList, 0);
 
-        var latestGen = baseList.Where(m => !m.IsHandedOver).Take(Math.Max(1, limit)).ToList();
+        if (showAll)
+            return (baseList.OrderByDescending(m => m.IsStarred).ToList(), 0);
+
+        var latestGen = baseList
+            .Where(m => m.IsStarred || !m.IsHandedOver)
+            .OrderByDescending(m => m.IsStarred)
+            .Take(Math.Max(1, limit))
+            .ToList();
         return (latestGen, Math.Max(0, baseList.Count - latestGen.Count));
     }
 
@@ -81,6 +86,7 @@ public partial class PastMeetingsWindow : Window
     {
         if (_allMeetings is null || MeetingsList is null) return;
         var hideScheduled = HideScheduledCheckBox.IsChecked == true;
+        var starredOnly = StarredOnlyCheckBox?.IsChecked == true;
         var query = SearchBox?.Text ?? "";
         var hasQuery = !string.IsNullOrWhiteSpace(query);
         if (SearchPlaceholder is not null)
@@ -88,25 +94,33 @@ public partial class PastMeetingsWindow : Window
         if (ClearSearchButton is not null)
             ClearSearchButton.Visibility = string.IsNullOrEmpty(query) ? Visibility.Collapsed : Visibility.Visible;
 
-        var (visible, hiddenCount) = FilterForDisplay(_allMeetings, hideScheduled, _showAll, DefaultDisplayLimit, query, GetCachedSearchableText);
+        var prevSelectedPath = (MeetingsList.SelectedItem as SavedMeetingSummary)?.FolderPath;
+        var (visible, hiddenCount) = FilterForDisplay(_allMeetings, hideScheduled, _showAll, DefaultDisplayLimit, query, GetCachedSearchableText, starredOnly);
         MeetingsList.ItemsSource = visible;
 
         if (ShowMoreButton is not null)
         {
-            ShowMoreButton.Visibility = !hasQuery && hiddenCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ShowMoreButton.Visibility = !hasQuery && !starredOnly && hiddenCount > 0 ? Visibility.Visible : Visibility.Collapsed;
             ShowMoreButton.Content = $"もっと見る（他 {hiddenCount}件）";
         }
 
         if (visible.Count == 0)
         {
-            EmptyHint.Text = hasQuery ? "一致する過去の会議が見つかりませんでした。" : "保存されている過去の会議がまだありません。";
+            EmptyHint.Text = hasQuery
+                ? "一致する過去の会議が見つかりませんでした。"
+                : starredOnly
+                    ? "スター付きの会議がまだありません。"
+                    : "保存されている過去の会議がまだありません。";
             EmptyHint.Visibility = Visibility.Visible;
             UpdateButtons();
         }
         else
         {
             EmptyHint.Visibility = Visibility.Collapsed;
-            MeetingsList.SelectedIndex = 0;
+            var keepIdx = prevSelectedPath is null
+                ? -1
+                : visible.ToList().FindIndex(m => string.Equals(m.FolderPath, prevSelectedPath, StringComparison.OrdinalIgnoreCase));
+            MeetingsList.SelectedIndex = keepIdx >= 0 ? keepIdx : 0;
         }
     }
 
@@ -128,11 +142,7 @@ public partial class PastMeetingsWindow : Window
     private void UpdateButtons()
     {
         var selected = MeetingsList.SelectedItem as SavedMeetingSummary;
-        OpenButton.IsEnabled = !_isBusy && selected is not null;
-        OpenWithSummaryButton.IsEnabled = !_isBusy
-            && _onOpenWithSummary is not null
-            && selected is not null
-            && (selected.HasSummary || _canSummarize);
+        OpenButton.IsEnabled = selected is not null;
     }
 
     private void OnFilterChanged(object sender, RoutedEventArgs e) => ApplyFilter();
@@ -145,39 +155,12 @@ public partial class PastMeetingsWindow : Window
 
     private void ChooseSelected()
     {
-        if (_isBusy || MeetingsList.SelectedItem is not SavedMeetingSummary item) return;
+        if (MeetingsList.SelectedItem is not SavedMeetingSummary item) return;
         _onSelected(item);
         DialogResult = true;
     }
 
-    private async void OnOpenWithSummary(object sender, RoutedEventArgs e)
-    {
-        if (_isBusy || _onOpenWithSummary is null || MeetingsList.SelectedItem is not SavedMeetingSummary item) return;
-        _isBusy = true;
-        OpenWithSummaryButton.Content = "要約を準備中…";
-        CancelButton.IsEnabled = false;
-        MeetingsList.IsEnabled = false;
-        UpdateButtons();
-        try
-        {
-            await _onOpenWithSummary(item);
-            DialogResult = true;
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"要約の引き継ぎに失敗しました。\n{ex.Message}", "ナマケ会議", MessageBoxButton.OK, MessageBoxImage.Warning);
-            _isBusy = false;
-            OpenWithSummaryButton.Content = "要約を引き継いで新しく開く";
-            CancelButton.IsEnabled = true;
-            MeetingsList.IsEnabled = true;
-            UpdateButtons();
-        }
-    }
-
-    private void OnCancel(object sender, RoutedEventArgs e)
-    {
-        if (!_isBusy) DialogResult = false;
-    }
+    private void OnCancel(object sender, RoutedEventArgs e) => DialogResult = false;
 
     private void OnItemContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
@@ -193,9 +176,30 @@ public partial class PastMeetingsWindow : Window
 
     private void OnUnhideMeeting(object sender, RoutedEventArgs e) => SetSelectedHandedOver(sender, false);
 
+    private void OnStarButtonDoubleClick(object sender, MouseButtonEventArgs e) => e.Handled = true;
+
+    private void OnToggleStar(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not Button { DataContext: SavedMeetingSummary item }) return;
+        var next = !item.IsStarred;
+        try
+        {
+            Services.MeetingStore.SetStarred(item.FolderPath, next);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"スターの保存に失敗しました。\n{ex.Message}", "ナマケ会議", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        var idx = _allMeetings.FindIndex(m => string.Equals(m.FolderPath, item.FolderPath, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) _allMeetings[idx] = _allMeetings[idx] with { IsStarred = next };
+        ApplyFilter();
+    }
+
     private void SetSelectedHandedOver(object sender, bool handedOver)
     {
-        if (_isBusy || sender is not MenuItem { DataContext: SavedMeetingSummary item }) return;
+        if (sender is not MenuItem { DataContext: SavedMeetingSummary item }) return;
         Services.MeetingStore.SetHandedOver(item.FolderPath, handedOver);
         var idx = _allMeetings.FindIndex(m => string.Equals(m.FolderPath, item.FolderPath, StringComparison.OrdinalIgnoreCase));
         if (idx >= 0) _allMeetings[idx] = _allMeetings[idx] with { IsHandedOver = handedOver };

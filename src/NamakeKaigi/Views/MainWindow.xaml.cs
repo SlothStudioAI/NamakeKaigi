@@ -18,6 +18,8 @@ public partial class MainWindow : Window
     private const double BottomTolerance = 24;
 
     private RosterWindow? _rosterWindow;
+    private MonitorWindow? _monitorWindow;
+    private MonitorViewModel? _monitorViewModel;
     private ScheduleWindow? _scheduleWindow;
     private ScheduleCycleWindow? _scheduleCycleWindow;
     private ScheduleViewModel? _schedule;
@@ -40,6 +42,32 @@ public partial class MainWindow : Window
 
     /// <summary>「場所」の設定を保存する処理(起動時に設定される)。</summary>
     public Action<PathSettings>? SaveLocations { get; set; }
+
+    private MonitorSettings? _monitorSettings;
+
+    /// <summary>モニター機能が有効かどうかの依存関係プロパティ(吹き出しの「📺」表示切替に使う)。</summary>
+    public static readonly DependencyProperty IsMonitorEnabledProperty =
+        DependencyProperty.Register(nameof(IsMonitorEnabled), typeof(bool), typeof(MainWindow), new PropertyMetadata(false));
+
+    /// <summary>モニター機能が有効ならtrue(既定はfalse)。</summary>
+    public bool IsMonitorEnabled
+    {
+        get => (bool)GetValue(IsMonitorEnabledProperty);
+        private set => SetValue(IsMonitorEnabledProperty, value);
+    }
+
+    /// <summary>ナマケモニターの設定(起動時に設定される)。</summary>
+    public MonitorSettings? MonitorSettings
+    {
+        get => _monitorSettings;
+        set
+        {
+            _monitorSettings = value;
+            var enabled = value?.Enabled == true;
+            IsMonitorEnabled = enabled;
+            MonitorButton.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
 
     /// <summary>画面を作る。</summary>
     public MainWindow()
@@ -70,11 +98,13 @@ public partial class MainWindow : Window
                 old.Messages.CollectionChanged -= OnMessagesChanged;
                 old.PropertyChanged -= OnRoomPropertyChanged;
                 old.ScrollToMessageRequested -= OnScrollToMessageRequested;
+                old.AssistantMessageCompleted -= OnAssistantMessageCompleted;
             }
             if (e.NewValue is not MainViewModel vm) return;
             vm.Messages.CollectionChanged += OnMessagesChanged;
             vm.PropertyChanged += OnRoomPropertyChanged;
             vm.ScrollToMessageRequested += OnScrollToMessageRequested;
+            vm.AssistantMessageCompleted += OnAssistantMessageCompleted;
             UpdateSplitColumns(vm);
             // 切り替えた部屋も、一番下から見せる
             Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
@@ -260,36 +290,7 @@ public partial class MainWindow : Window
                 {
                     vm.OpenPastMeeting(selected.FolderPath);
                 }
-            },
-            async selected =>
-            {
-                if (vm.Rooms is { } rooms)
-                {
-                    var (target, _, blocked, addedNewTab) = rooms.PrepareRoomForPastMeeting(selected.FolderPath, checkAlreadyOpen: false);
-                    if (blocked)
-                    {
-                        MessageBox.Show(this,
-                            "会議室タブが上限に達しているため開けません。\n不要なタブを閉じてからもう一度お試しください。",
-                            "ナマケ会議", MessageBoxButton.OK, MessageBoxImage.Information);
-                        return;
-                    }
-                    if (target is null) return;
-                    try
-                    {
-                        await target.OpenPastMeetingWithSummaryAsync(selected);
-                    }
-                    catch
-                    {
-                        if (addedNewTab) rooms.Close(target);
-                        throw;
-                    }
-                }
-                else
-                {
-                    await vm.OpenPastMeetingWithSummaryAsync(selected);
-                }
-            },
-            canSummarize: vm.SummaryEnabled)
+            })
         {
             Owner = this,
         };
@@ -411,6 +412,68 @@ public partial class MainWindow : Window
         _rosterWindow = new RosterWindow(new RosterViewModel(RosterScan, appearance)) { Owner = this };
         _rosterWindow.Closed += (_, _) => _rosterWindow = null;
         _rosterWindow.Show();
+    }
+
+    /// <summary>「モニター」が押されたとき。ナマケモニターの窓をオンデマンドで開く(開いていれば前に出す)。</summary>
+    private void OnOpenMonitor(object sender, RoutedEventArgs e)
+    {
+        if (!IsMonitorEnabled) return;
+        if (_monitorWindow is not null)
+        {
+            _monitorWindow.Activate();
+            return;
+        }
+
+        var vm = new MonitorViewModel(
+            new Services.Monitor.WebView2BrowserHostService(),
+            new Services.Monitor.WpfFileDialogService(),
+            new Services.Monitor.WpfClipboardService(),
+            MonitorSettings ?? new MonitorSettings(),
+            text => (DataContext as MainViewModel)?.AppendInputText(text),
+            path => (DataContext as MainViewModel)?.AddAttachments(new[] { path }));
+        _monitorViewModel = vm;
+        _monitorWindow = new MonitorWindow(vm) { Owner = this };
+        _monitorWindow.Closed += (_, _) =>
+        {
+            _monitorWindow = null;
+            _monitorViewModel = null;
+        };
+        _monitorWindow.Show();
+    }
+
+    /// <summary>吹き出しの「📺」が押されたとき。必要ならモニターを開き、発言内容を直接モニターへ映す。</summary>
+    internal async Task ProjectMessageToMonitorAsync(MessageViewModel msg)
+    {
+        if (!IsMonitorEnabled || string.IsNullOrWhiteSpace(msg.Text))
+        {
+            return;
+        }
+
+        if (_monitorWindow is null || _monitorViewModel is null)
+        {
+            OnOpenMonitor(this, new RoutedEventArgs());
+        }
+
+        if (_monitorViewModel is not null)
+        {
+            var title = string.IsNullOrWhiteSpace(msg.DisplayName) ? "発言プレビュー" : $"{msg.DisplayName} の発言";
+            await _monitorViewModel.ProjectMarkdownTextAsync(title, msg.Text);
+        }
+    }
+
+    /// <summary>会議で AI の返答が確定したとき、モニターが開いていれば WorkDir 配下のローカル .md のみ自動投影する。</summary>
+    private async void OnAssistantMessageCompleted(MainViewModel sender, string messageText)
+    {
+        if (_monitorWindow is null || _monitorViewModel is null)
+        {
+            return;
+        }
+
+        var candidates = Services.Monitor.InputTargetResolver.ExtractLocalMarkdownCandidates(messageText);
+        foreach (var candidate in candidates)
+        {
+            await _monitorViewModel.ProjectMarkdownFromMeetingAsync(candidate, sender.WorkDir);
+        }
     }
 
     /// <summary>リモートのURL(合言葉つき)。nullならリモートは動いていない(「スマホ」ボタンも出さない)。</summary>
@@ -653,7 +716,9 @@ public partial class MainWindow : Window
             AutoRunPrevButton.Visibility = Visibility.Collapsed;
             AutoRunNextButton.Visibility = Visibility.Collapsed;
             AutoRunDetailButton.Visibility = latest is not null ? Visibility.Visible : Visibility.Collapsed;
+            AutoRunCommentBox.Visibility = Visibility.Collapsed;
             AutoRunApproveButton.Visibility = Visibility.Collapsed;
+            AutoRunRetryButton.Visibility = Visibility.Collapsed;
             AutoRunStopButton.Visibility = Visibility.Collapsed;
             AutoRunCancelButton.Visibility = Visibility.Collapsed;
             return;
@@ -672,7 +737,9 @@ public partial class MainWindow : Window
         AutoRunNextButton.Visibility = multi ? Visibility.Visible : Visibility.Collapsed;
         AutoRunDetailButton.Visibility = Visibility.Visible;
         var isWaiting = current.Status == TimelineDotStatus.WaitingApproval;
+        AutoRunCommentBox.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
         AutoRunApproveButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
+        AutoRunRetryButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
         AutoRunStopButton.Visibility = isWaiting ? Visibility.Visible : Visibility.Collapsed;
         AutoRunCancelButton.Visibility = current.Status == TimelineDotStatus.Running ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -730,8 +797,28 @@ public partial class MainWindow : Window
         var entry = CurrentAutoRunEntry();
         if (entry is null || entry.Status != TimelineDotStatus.WaitingApproval) return;
         AutoRunApproveButton.IsEnabled = false;
-        try { Schedule.ApproveJob(entry.JobId); }
+        try
+        {
+            var comment = AutoRunCommentBox.Text;
+            AutoRunCommentBox.Text = "";
+            Schedule.ApproveJob(entry.JobId, comment);
+        }
         finally { AutoRunApproveButton.IsEnabled = true; }
+    }
+
+    private void OnAutoRunRetry(object sender, RoutedEventArgs e)
+    {
+        if (Schedule is null) return;
+        var entry = CurrentAutoRunEntry();
+        if (entry is null || entry.Status != TimelineDotStatus.WaitingApproval) return;
+        AutoRunRetryButton.IsEnabled = false;
+        try
+        {
+            var reason = AutoRunCommentBox.Text;
+            AutoRunCommentBox.Text = "";
+            Schedule.RewindJob(entry.JobId, 0, reason);
+        }
+        finally { AutoRunRetryButton.IsEnabled = true; }
     }
 
     private void OnAutoRunStop(object sender, RoutedEventArgs e)

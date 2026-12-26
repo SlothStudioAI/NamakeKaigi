@@ -129,16 +129,23 @@ public sealed class ScheduleViewModel : ViewModelBase
     private const int MaxGroupDigests = 20;
     private const int MaxExcerptChars = 150;
 
+    /// <summary>直近の差し戻し・やり直し情報(輪の逆走表示用)。</summary>
+    public sealed record GroupRewindInfo(string FromJobId, string ToJobId, int StepOffset, DateTime At);
+
     private sealed record GroupStepDigest(string JobName, DateTime StartedAt, DateTime FinishedAt, string Result, string Excerpt, string LogPath);
 
     private readonly MeetingRooms _rooms;
     private readonly ScheduleStore _store;
     private readonly Func<DateTime> _clock;
+    private readonly Func<string>? _getWorkDir;
+    private readonly Func<IReadOnlyList<RosterMember>>? _scanRoster;
     private readonly HashSet<string> _running = new();
     private readonly HashSet<string> _abortedJobs = new();
     private readonly Dictionary<string, DateTime> _runningStarted = new();
     private readonly Dictionary<string, string> _groupRunIds = new();
     private readonly Dictionary<string, List<GroupStepDigest>> _groupDigests = new();
+    private readonly Dictionary<string, string> _groupHumanFeedback = new();
+    private readonly Dictionary<string, GroupRewindInfo> _groupLastRewinds = new();
     private ScheduleFile _file = ScheduleFile.Empty;
     private bool _loadFailed; // 保存ファイルを読めなかったとき true(空の一覧で、壊れたファイルを上書きしないため)
     private ScheduleRunner _runner;
@@ -148,11 +155,16 @@ public sealed class ScheduleViewModel : ViewModelBase
     /// <param name="rooms">会議室の一覧(予約はここに部屋を開いて実行する)</param>
     /// <param name="store">予約と履歴の保存先</param>
     /// <param name="clock">いまの時刻を返す関数</param>
-    public ScheduleViewModel(MeetingRooms rooms, ScheduleStore store, Func<DateTime> clock)
+    /// <param name="getWorkDir">現在の作業フォルダを返す関数(指示書の解決に使用、省略可)</param>
+    /// <param name="scanRoster">名簿を走査する関数(サブエージェント性格の解決に使用、省略可)</param>
+    public ScheduleViewModel(MeetingRooms rooms, ScheduleStore store, Func<DateTime> clock,
+        Func<string>? getWorkDir = null, Func<IReadOnlyList<RosterMember>>? scanRoster = null)
     {
         _rooms = rooms;
         _store = store;
         _clock = clock;
+        _getWorkDir = getWorkDir;
+        _scanRoster = scanRoster;
         _runner = new ScheduleRunner(clock(), 5);
         ReloadCommand = new RelayCommand(Reload);
         Reload();
@@ -338,20 +350,74 @@ public sealed class ScheduleViewModel : ViewModelBase
 
     /// <summary>HITLの承認待ちを解除して、待機分数後に次の予約をセットする。</summary>
     /// <param name="jobId">承認待ちしている予約の識別名</param>
+    /// <param name="comment">人間からの承認コメント・次工程への指示(任意)</param>
     /// <returns>承認できたらtrue</returns>
-    public bool ApproveJob(string jobId)
+    public bool ApproveJob(string jobId, string? comment = null)
     {
         var approval = _runner.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId);
         var now = _clock();
         if (!_runner.ApproveAndContinue(jobId, now)) return false;
-        if (!string.IsNullOrWhiteSpace(approval?.GroupName))
+        var gName = approval?.GroupName;
+        if (!string.IsNullOrWhiteSpace(gName))
         {
-            if (approval.RemainingSteps is <= 0 || string.IsNullOrWhiteSpace(approval.NextJobId))
-                ClearGroupSession(approval.GroupName);
+            _groupLastRewinds.Remove(gName);
+            if (approval!.RemainingSteps is <= 0 || string.IsNullOrWhiteSpace(approval.NextJobId))
+                ClearGroupSession(gName);
             else
-                ResetGroupSession(approval.GroupName);
+                ResetGroupSession(gName);
+
+            var trimmed = comment?.Trim();
+            if (!string.IsNullOrWhiteSpace(trimmed))
+            {
+                _groupHumanFeedback[gName] = $"[人間からの承認コメント・次工程への指示]\n{trimmed}";
+                AppendHumanNoteToSharedBoard(gName, $"承認コメント（{now:MM/dd HH:mm} / {approval.JobId} 完了後）", trimmed);
+            }
         }
         RefreshTexts();
+        LaunchReadyPendingJobs(now);
+        return true;
+    }
+
+    /// <summary>HITLの承認待ちから、1つ前の工程へ差し戻せるかを返す。</summary>
+    /// <param name="jobId">承認待ちしている予約の識別名</param>
+    public bool CanRewindPrevious(string jobId) => _runner.CanRewindPrevious(jobId);
+
+    /// <summary>指定グループの直近の差し戻し情報を返す(なければnull)。</summary>
+    public GroupRewindInfo? GetLastRewind(string? groupName) =>
+        !string.IsNullOrWhiteSpace(groupName) && _groupLastRewinds.TryGetValue(groupName, out var info) ? info : null;
+
+    /// <summary>HITLの承認待ちを解除して、同じ工程のやり直し(stepOffset=0)または1つ前の工程への差し戻し(stepOffset=-1)を行う。</summary>
+    /// <param name="jobId">承認待ちしている予約の識別名</param>
+    /// <param name="stepOffset">0=この工程をやり直し / -1=1つ前の工程へ差し戻し</param>
+    /// <param name="reason">差し戻し・やり直しの理由や指示(任意)</param>
+    /// <returns>再スケジュールできたらtrue</returns>
+    public bool RewindJob(string jobId, int stepOffset, string? reason = null)
+    {
+        var approval = _runner.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId);
+        var now = _clock();
+        if (!_runner.RewindApproval(jobId, stepOffset, now)) return false;
+        var gName = approval?.GroupName;
+        if (!string.IsNullOrWhiteSpace(gName))
+        {
+            var toJobId = _runner.WaitingApprovals.FirstOrDefault(a => a.JobId == jobId)?.JobId
+                ?? Items.FirstOrDefault(i => _runner.GetPendingRun(i.Job.Id) is not null && ResolveGroupNameForExecution(i.Job, gName) == gName)?.Job.Id
+                ?? jobId;
+            _groupLastRewinds[gName] = new GroupRewindInfo(jobId, toJobId, stepOffset, now);
+            var actionLabel = stepOffset < 0 ? "1つ前の工程へ差し戻し" : "この工程をやり直し";
+            var trimmed = reason?.Trim();
+            var feedback = string.IsNullOrWhiteSpace(trimmed)
+                ? $"[人間からの差し戻し通知]\n「{actionLabel}」が指示されました。直前のログ・指摘を確認して再実行してください。"
+                : $"[人間からの差し戻し指示（{actionLabel}）]\n{trimmed}";
+            _groupHumanFeedback[gName] = feedback;
+            AppendHumanNoteToSharedBoard(gName, $"{actionLabel}（{now:MM/dd HH:mm}）", string.IsNullOrWhiteSpace(trimmed) ? "（理由なし）" : trimmed);
+        }
+        RefreshTexts();
+        LaunchReadyPendingJobs(now);
+        return true;
+    }
+
+    private void LaunchReadyPendingJobs(DateTime now)
+    {
         var readyItem = Items.FirstOrDefault(i => _runner.GetPendingRun(i.Job.Id) is { } t && t <= now);
         if (readyItem is not null)
         {
@@ -359,7 +425,6 @@ public sealed class ScheduleViewModel : ViewModelBase
             _runner.CancelPending(readyItem.Job.Id);
             _ = RunAsync(readyItem.Job, now, manual: true, chainManual: true, ctx.GroupName, ctx.StepIndex, ctx.RemainingSteps);
         }
-        return true;
     }
 
     /// <summary>HITLの承認待ちを取り消して、連鎖を止める。</summary>
@@ -615,6 +680,24 @@ public sealed class ScheduleViewModel : ViewModelBase
             ?? new List<ModelOption>(),
             ResolveAgentName);
 
+    /// <summary>ループ設定画面から工程を追加・編集するためのエディタを作る。</summary>
+    /// <param name="job">編集対象の工程(新規ならnull)</param>
+    /// <param name="groupName">所属グループ名</param>
+    public StepEditViewModel CreateStepEditor(ScheduledJob? job, string groupName)
+    {
+        var workDir = _getWorkDir?.Invoke() ?? "";
+        var roster = _scanRoster?.Invoke() ?? Array.Empty<RosterMember>();
+        var instructions = InstructionScanner.Scan(workDir);
+        return new StepEditViewModel(
+            job,
+            groupName,
+            agentId => _rooms.Current.Members.FirstOrDefault(m => m.Participant.Id == agentId)?.ModelOptions.ToList()
+                ?? new List<ModelOption>(),
+            ResolveAgentName,
+            roster,
+            instructions);
+    }
+
     /// <summary>予約の一覧を保存して、時計役と画面の一覧に反映する(保存に失敗したら、画面の一覧は変えず、知らせる)。</summary>
     /// <param name="jobs">新しい予約の一覧</param>
     /// <param name="rebuild">保存できたあと、画面の一覧を作り直すか</param>
@@ -685,7 +768,8 @@ public sealed class ScheduleViewModel : ViewModelBase
         try
         {
             var runId = string.IsNullOrEmpty(gName) ? null : EnsureGroupRunId(gName);
-            var effectivePrompt = BuildGroupContextPrompt(gName, job.Prompt);
+            var basePrompt = InstructionScanner.ComposePrompt(job, _getWorkDir?.Invoke(), _scanRoster?.Invoke());
+            var effectivePrompt = BuildGroupContextPrompt(gName, basePrompt);
             var runJob = effectivePrompt == job.Prompt ? job : job with { Prompt = effectivePrompt };
             var (rawRecord, lastReply) = await _rooms.RunScheduledWithReplyAsync(runJob, scheduledAt, manual, _clock);
             var record = string.IsNullOrEmpty(gName) ? rawRecord : rawRecord with { GroupName = gName, GroupRunId = runId };
@@ -748,12 +832,96 @@ public sealed class ScheduleViewModel : ViewModelBase
     {
         _groupRunIds[groupName] = $"{_clock():yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..6]}";
         _groupDigests[groupName] = new List<GroupStepDigest>();
+        _groupHumanFeedback.Remove(groupName);
     }
 
     private void ClearGroupSession(string groupName)
     {
         _groupRunIds.Remove(groupName);
         _groupDigests.Remove(groupName);
+        _groupHumanFeedback.Remove(groupName);
+        _groupLastRewinds.Remove(groupName);
+    }
+
+    /// <summary>グループの共有ボードパスを絶対パスへ解決する(未設定ならnull)。</summary>
+    public string? ResolveSharedBoardPath(string? groupName)
+    {
+        if (string.IsNullOrWhiteSpace(groupName)) return null;
+        var cfg = GetGroupConfig(groupName);
+        return ResolvePath(cfg.SharedBoardPath);
+    }
+
+    /// <summary>指定パス(空なら自動生成名)の共有ボード(.md)を作成してパスを返す。</summary>
+    /// <param name="groupName">グループ名</param>
+    /// <param name="rawPath">画面入力のパス(空なら作業フォルダ配下に自動生成)</param>
+    /// <param name="topic">お題(テンプレート初期値に使用)</param>
+    /// <returns>作成または既存の絶対パス(失敗時はnull)</returns>
+    public string? EnsureSharedBoardFile(string groupName, string? rawPath, string? topic)
+    {
+        var workDir = _getWorkDir?.Invoke();
+        var candidate = rawPath?.Trim();
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            var safeName = string.Concat((groupName ?? "loop").Select(c => System.IO.Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            var baseDir = !string.IsNullOrWhiteSpace(workDir) && System.IO.Directory.Exists(workDir)
+                ? workDir
+                : System.IO.Path.GetDirectoryName(_store.Path) ?? AppContext.BaseDirectory;
+            candidate = System.IO.Path.Combine(baseDir, $"loop_board_{safeName}.md");
+        }
+        var fullPath = ResolvePath(candidate);
+        if (string.IsNullOrWhiteSpace(fullPath)) return null;
+        try
+        {
+            var dir = System.IO.Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrWhiteSpace(dir)) System.IO.Directory.CreateDirectory(dir);
+            if (!System.IO.File.Exists(fullPath))
+            {
+                var topicLine = string.IsNullOrWhiteSpace(topic) ? "（ここに対象フォルダ・仕様書・ゴールを記入）" : topic.Trim();
+                var content = $"""
+                    # 共有ボード: {groupName}
+
+                    ## 今回の目的・前提
+                    {topicLine}
+
+                    ## 各工程の引き継ぎ（要点3〜5行＋成果物・詳細へのリンク）
+                    - 
+
+                    ## 人間からの指示・メモ
+                    - 
+                    """;
+                System.IO.File.WriteAllText(fullPath, content, new System.Text.UTF8Encoding(false));
+            }
+            return fullPath;
+        }
+        catch (Exception ex)
+        {
+            ErrorText = $"共有ボードを作成できませんでした: {ex.Message}";
+            return null;
+        }
+    }
+
+    private string? ResolvePath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return null;
+        var trimmed = rawPath.Trim();
+        if (System.IO.Path.IsPathRooted(trimmed)) return trimmed;
+        var workDir = _getWorkDir?.Invoke();
+        return string.IsNullOrWhiteSpace(workDir) ? trimmed : System.IO.Path.GetFullPath(System.IO.Path.Combine(workDir, trimmed));
+    }
+
+    private void AppendHumanNoteToSharedBoard(string? groupName, string heading, string note)
+    {
+        var path = ResolveSharedBoardPath(groupName);
+        if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) return;
+        try
+        {
+            var entry = $"\n\n### {heading}\n{note}\n";
+            System.IO.File.AppendAllText(path, entry, new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+            // 共有ボードへの追記失敗で進行を止めない
+        }
     }
 
     private void AppendGroupDigest(string groupName, ScheduleRunRecord record, string? lastReply)
@@ -776,7 +944,33 @@ public sealed class ScheduleViewModel : ViewModelBase
     internal string BuildGroupContextPrompt(string? groupName, string basePrompt)
     {
         if (string.IsNullOrEmpty(groupName)) return basePrompt;
-        if (!_groupDigests.TryGetValue(groupName, out var list) || list.Count == 0) return basePrompt;
+
+        var headerSections = new List<string>();
+        var cfg = GetGroupConfig(groupName);
+        var boardPath = ResolvePath(cfg.SharedBoardPath);
+        if (!string.IsNullOrWhiteSpace(cfg.Topic) || !string.IsNullOrWhiteSpace(boardPath))
+        {
+            var ctxLines = new List<string> { $"[この輪の共通前提 | グループ: {groupName}]" };
+            if (!string.IsNullOrWhiteSpace(cfg.Topic))
+                ctxLines.Add($"今回の目的: {cfg.Topic.Trim()}");
+            if (!string.IsNullOrWhiteSpace(boardPath))
+            {
+                ctxLines.Add($"共有ボード: {boardPath}");
+                ctxLines.Add("※まず共有ボードを読んで前提と前工程の引き継ぎを確認し、作業完了後は自分の担当分の要点（3〜5行）と成果物・ログへのリンクを同ファイルへ追記・更新してください。");
+            }
+            headerSections.Add(string.Join("\n", ctxLines));
+        }
+
+        if (_groupHumanFeedback.Remove(groupName, out var feedback) && !string.IsNullOrWhiteSpace(feedback))
+            headerSections.Add(feedback);
+
+        var result = headerSections.Count > 0
+            ? string.Join("\n\n", headerSections) + "\n\n" + basePrompt
+            : basePrompt;
+
+        if (!_groupDigests.TryGetValue(groupName, out var list) || list.Count == 0)
+            return result;
+
         var runId = _groupRunIds.TryGetValue(groupName, out var id) ? id : "";
         var lines = new List<string>
         {
@@ -795,7 +989,8 @@ public sealed class ScheduleViewModel : ViewModelBase
             var logPart = string.IsNullOrEmpty(d.LogPath) ? " | ログ: (なし)" : $" | ログ: {d.LogPath}";
             lines.Add($"{i + 1}. {d.JobName} ({d.StartedAt:HH:mm}-{d.FinishedAt:HH:mm}) | {status}{excerptPart}{logPart}");
         }
-        return basePrompt + "\n\n" + string.Join("\n", lines);
+        lines.Add("※抜粋で切れている詳細は、記載の『ログ:』または共有ボードのパスを読んで確認してください。");
+        return result + "\n\n" + string.Join("\n", lines);
     }
 
     /// <summary>AI返答の本文を工程目次向けの1行抜粋(末尾150文字)に整える。</summary>

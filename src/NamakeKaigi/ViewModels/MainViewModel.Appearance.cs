@@ -75,6 +75,17 @@ public sealed partial class MainViewModel
     /// <summary>タイトルバーの看板の右に、小さく薄く出すバージョン(例: 「v0.9.0」)。</summary>
     public string WindowHeaderVersion => AppVersion.Label;
 
+    /// <summary>Debugビルドかどうか(タイトルバーのDEBUGバッジ表示に使う)。</summary>
+    public bool IsDebugBuild =>
+#if DEBUG
+        true;
+#else
+        false;
+#endif
+
+    /// <summary>ウィンドウのTitle(タスクバー・Alt+Tab用)。Debugビルドだけ先頭に [DEBUG] を付ける。</summary>
+    public string WindowTitle => IsDebugBuild ? $"[DEBUG] {AppTitle}" : AppTitle;
+
     /// <summary>宛先ピルに出すClaude側の表示名。</summary>
     public string ClaudeDisplayName => ClaudeMember.DisplayName;
 

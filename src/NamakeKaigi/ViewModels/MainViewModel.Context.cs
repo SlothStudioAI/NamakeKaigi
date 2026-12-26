@@ -96,7 +96,7 @@ public sealed partial class MainViewModel
             ShowHandoverPreview(summary, entries, summaryAgentId);
             _session.PersistInitialState();
             RaiseLogPathChanged();
-            MeetingStore.MarkHandedOver(oldFolder);
+            FinalizeHandoverFlags(oldFolder, Path.GetDirectoryName(_session.LogPath));
         }
         catch (Exception ex)
         {
@@ -118,37 +118,29 @@ public sealed partial class MainViewModel
         _ = Task.Run(() => _backfillService.EnsureSummaryAsync(targetFolder, settings));
     }
 
-    /// <summary>過去の会議の要約(summary.md がなければその場で生成)を引き継いで新しい会議として開く。</summary>
-    /// <param name="selected">選ばれた過去の会議</param>
-    public async Task OpenPastMeetingWithSummaryAsync(SavedMeetingSummary selected)
+    /// <summary>
+    /// 要約引き継ぎの切り替え後に、元の会議のスター移行と引き継ぎ済み記録をベストエフォートで行う。
+    /// 失敗してもすでに完了した会議の切り替え自体は失敗扱いにしない。
+    /// </summary>
+    private static void FinalizeHandoverFlags(string? oldFolder, string? newFolder)
     {
-        if (_summarySessionFactory is null) return;
-
-        var (summary, state) = await Task.Run(() =>
-            (MeetingStore.ReadSummary(selected.FolderPath), MeetingStore.LoadState(selected.FolderPath)));
-
-        string? summaryAgentId = null;
-        if (string.IsNullOrWhiteSpace(summary))
+        try
         {
-            if (_summaryService is null || !_summarySettings.Enabled)
-                throw new InvalidOperationException("要約機能が無効のため、要約を新しく作成できません。");
-
-            var title = string.IsNullOrWhiteSpace(selected.MeetingName) ? null : selected.MeetingName;
-            var generated = await _summaryService.SummarizeWithAgentAsync(state.Entries, _summarySettings, title);
-            summary = generated.Text;
-            summaryAgentId = generated.AgentId;
-            var summaryToSave = summary;
-            await Task.Run(() => MeetingStore.SaveSummary(selected.FolderPath, summaryToSave));
+            MeetingStore.TransferStar(oldFolder, newFolder);
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ErrorLog.DefaultPath(), "スター移行", ex, DateTime.Now);
         }
 
-        var nextTitle = await NextHandoverRoomTitleAsync(string.IsNullOrWhiteSpace(selected.MeetingName) ? RoomTitle : selected.MeetingName);
-        _readAloud.Stop();
-        var nextSession = _summarySessionFactory(summary);
-        SwitchSession(nextSession, reopened: false, nextRoomTitle: nextTitle, inheritedLevels: state.Levels);
-        ShowHandoverPreview(summary, state.Entries, summaryAgentId);
-        _session.PersistInitialState();
-        RaiseLogPathChanged();
-        MeetingStore.MarkHandedOver(selected.FolderPath);
+        try
+        {
+            MeetingStore.MarkHandedOver(oldFolder);
+        }
+        catch (Exception ex)
+        {
+            ErrorLog.Append(ErrorLog.DefaultPath(), "引き継ぎ済み記録", ex, DateTime.Now);
+        }
     }
 
     /// <summary>引き継ぎ後の新画面に、引き継いだ要約と直前の最後の会話(末尾1往復)を見返し用として表示する。</summary>

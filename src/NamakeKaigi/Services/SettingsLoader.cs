@@ -79,6 +79,17 @@ public static class SettingsLoader
             Claude = settings.Claude with { Executable = Expand(settings.Claude.Executable) },
             Agy = settings.Agy with { Executable = Expand(settings.Agy.Executable) },
             Codex = settings.Codex is null ? null : settings.Codex with { Executable = Expand(settings.Codex.Executable) },
+            Monitor = settings.Monitor is null
+                ? null
+                : new MonitorSettings
+                {
+                    Enabled = settings.Monitor.Enabled,
+                    MaxVisibleTextLength = settings.Monitor.MaxVisibleTextLength,
+                    MaxLocalFileSizeBytes = settings.Monitor.MaxLocalFileSizeBytes,
+                    UserDataFolderPath = string.IsNullOrWhiteSpace(settings.Monitor.UserDataFolderPath)
+                        ? ""
+                        : Full(settings.Monitor.UserDataFolderPath),
+                },
         };
     }
 

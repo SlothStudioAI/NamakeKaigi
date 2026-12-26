@@ -20,13 +20,29 @@ public sealed partial class MainViewModel
         }
     }
 
+    /// <summary>入力欄の末尾へテキストを追記する(モニターからの共有テキスト挿入など)。</summary>
+    /// <param name="text">追記するテキスト</param>
+    public void AppendInputText(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        InputText = string.IsNullOrWhiteSpace(InputText)
+            ? text
+            : $"{InputText.TrimEnd()}\n\n{text}";
+    }
+
     /// <summary>入力欄の発言を送り、途中経過が届くたびに画面を更新する。待っている間も次の発言を入力できる。</summary>
     public Task SendAsync() => SendCoreFromAsync(InputText.Trim(), Attachments.ToList(), fromInput: true);
 
     /// <summary>リモート(スマホ)から届いた発言を送る。PCの入力欄の下書きと添付には触れない。</summary>
     /// <param name="text">発言の本文</param>
-    public Task SendRemoteAsync(string text) =>
-        SendCoreFromAsync(text.Trim(), new List<AttachmentItem>(), fromInput: false);
+    /// <param name="attachmentPaths">添付ファイルのパス一覧(省略時は添付なし)</param>
+    public Task SendRemoteAsync(string text, IReadOnlyList<string>? attachmentPaths = null)
+    {
+        var items = attachmentPaths is { Count: > 0 }
+            ? attachmentPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => new AttachmentItem(p)).ToList()
+            : new List<AttachmentItem>();
+        return SendCoreFromAsync((text ?? "").Trim(), items, fromInput: false);
+    }
 
     /// <summary>発言を送る共通の処理(呼びかけの解釈、宛先の切り替え、記録、送信)。</summary>
     /// <param name="text">発言の本文</param>
@@ -214,6 +230,7 @@ public sealed partial class MainViewModel
                 }
                 Finish(member);
                 if (ReadAloudOn) _readAloud.Speak(completed); // 完成してから、順番に読む(エラー・途中の文字は読まない)
+                AssistantMessageCompleted?.Invoke(this, cleanedDone);
                 break;
 
             case ChatProgressKind.Error:
@@ -230,6 +247,9 @@ public sealed partial class MainViewModel
                 break;
         }
     }
+
+    /// <summary>AI の返答が確定したときに発生します（引数は部屋 ViewModel と整形済み本文）。</summary>
+    public event Action<MainViewModel, string>? AssistantMessageCompleted;
 
     /// <summary>1件の返答が済んだ(成功・失敗とも)ので、状態を戻す。</summary>
     private void Finish(MemberViewModel member)

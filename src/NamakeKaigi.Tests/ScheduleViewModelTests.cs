@@ -391,4 +391,95 @@ public class ScheduleViewModelTests : IDisposable
         var excerpt = ScheduleViewModel.FormatReplyExcerpt(longText);
         Assert.Equal("..." + new string('B', 150), excerpt);
     }
+
+    [Fact]
+    public async Task 今回のお題と共有ボードは1工程目からプロンプト先頭に注入され_承認コメントが次工程へ渡りボードへ追記される()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "nk_test_" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var boardPath = Path.Combine(tempDir, "board.md");
+            var j1 = Job("j1", cron: "") with { Name = "設計", Prompt = "p1", Group = "開発" };
+            var j2 = Job("j2", cron: "") with { Name = "実装", Prompt = "p2", Group = "開発" };
+            var prompts = new List<string>();
+            var (vm, _) = Create(5, prompt =>
+            {
+                prompts.Add(prompt);
+                return Reply("done");
+            }, j1, j2);
+
+            var createdPath = vm.EnsureSharedBoardFile("開発", boardPath, "モニター修正");
+            Assert.Equal(boardPath, createdPath);
+            Assert.True(File.Exists(boardPath));
+
+            var steps = new[]
+            {
+                new ScheduleGroupStep("j1", 0, RequireApproval: true, Enabled: true),
+                new ScheduleGroupStep("j2", 0, RequireApproval: true, Enabled: true),
+            };
+            Assert.True(vm.SaveGroupFlow(new ScheduleGroupConfig("開発", "", "j1", false, steps, "モニター修正", boardPath), new[] { j1, j2 }));
+
+            await vm.RunGroupAsync(j1, "開発", 0, 2);
+            Assert.Single(prompts);
+            Assert.Contains("今回の目的: モニター修正", prompts[0]);
+            Assert.Contains($"共有ボード: {boardPath}", prompts[0]);
+
+            Assert.True(vm.ApproveJob("j1", "案Aで進めて"));
+            for (var i = 0; i < 40 && prompts.Count < 2; i++) await Task.Delay(25);
+
+            Assert.Equal(2, prompts.Count);
+            Assert.Contains("案Aで進めて", prompts[1]);
+            Assert.Contains("案Aで進めて", File.ReadAllText(boardPath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task HITL差し戻しでやり直しと1つ前の工程への差し戻しができる()
+    {
+        var j1 = Job("j1", cron: "") with { Name = "設計", Prompt = "p1", Group = "開発" };
+        var j2 = Job("j2", cron: "") with { Name = "実装", Prompt = "p2", Group = "開発" };
+        var prompts = new List<string>();
+        var (vm, _) = Create(5, prompt =>
+        {
+            prompts.Add(prompt);
+            return Reply("ok");
+        }, j1, j2);
+
+        var steps = new[]
+        {
+            new ScheduleGroupStep("j1", 0, RequireApproval: true, Enabled: true),
+            new ScheduleGroupStep("j2", 0, RequireApproval: true, Enabled: true),
+        };
+        Assert.True(vm.SaveGroupFlow(new ScheduleGroupConfig("開発", "", "j1", false, steps), new[] { j1, j2 }));
+
+        await vm.RunGroupAsync(j1, "開発", 0, 2);
+        Assert.False(vm.CanRewindPrevious("j1")); // 1工程目なので前へは戻せない
+        Assert.True(vm.RewindJob("j1", 0, "前提を見直して"));
+        Assert.Equal("j1", vm.GetLastRewind("開発")?.FromJobId);
+        Assert.Equal(0, vm.GetLastRewind("開発")?.StepOffset);
+        for (var i = 0; i < 40 && prompts.Count < 2; i++) await Task.Delay(25);
+
+        Assert.Equal(2, prompts.Count);
+        Assert.Contains("前提を見直して", prompts[1]);
+
+        Assert.True(vm.ApproveJob("j1"));
+        Assert.Null(vm.GetLastRewind("開発"));
+        for (var i = 0; i < 40 && prompts.Count < 3; i++) await Task.Delay(25);
+        Assert.Equal(3, prompts.Count);
+        Assert.True(vm.CanRewindPrevious("j2")); // 2工程目なので設計へ戻せる
+
+        Assert.True(vm.RewindJob("j2", -1, "設計からやり直し"));
+        Assert.Equal("j2", vm.GetLastRewind("開発")?.FromJobId);
+        Assert.Equal("j1", vm.GetLastRewind("開発")?.ToJobId);
+        Assert.Equal(-1, vm.GetLastRewind("開発")?.StepOffset);
+        for (var i = 0; i < 40 && prompts.Count < 4; i++) await Task.Delay(25);
+        Assert.Equal(4, prompts.Count);
+        Assert.Contains("設計からやり直し", prompts[3]);
+        Assert.Contains("p1", prompts[3]);
+    }
 }

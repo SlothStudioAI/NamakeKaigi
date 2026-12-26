@@ -86,6 +86,7 @@ public sealed partial class MainViewModel
             var speaker = Participants.Get(entry.SpeakerId);
             AddMessage(new MessageViewModel(speaker, entry.Text, entry.Time, targetIds: entry.TargetIds));
         }
+        ApplyMeetingTitle(reopened, nextRoomTitle);
         ApplyModelLabels();
         ApplyWritePermissions();
         ApplyInheritedLevels(reopened ? _session.RestoredLevels : inheritedLevels);
@@ -101,7 +102,6 @@ public sealed partial class MainViewModel
         Raise(nameof(LogPath));
         Raise(nameof(LogPathDisplay));
         RaiseWorkDirChanged();
-        ApplyMeetingTitle(reopened, nextRoomTitle);
         RefreshContextMetrics();
         CloseChatSearch();
     }

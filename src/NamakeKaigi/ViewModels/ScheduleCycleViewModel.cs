@@ -57,13 +57,39 @@ public sealed class GroupFlowStepViewModel : ViewModelBase
     }
 
     /// <summary>元の予約。</summary>
-    public ScheduledJob Job { get; }
+    public ScheduledJob Job { get; private set; }
 
     /// <summary>予約ID。</summary>
     public string JobId => Job.Id;
 
     /// <summary>予約名。</summary>
     public string Name => Job.Name;
+
+    /// <summary>サブエージェントや指示書が設定されている場合の要約ラベル(未設定なら空)。</summary>
+    public string StepTagText
+    {
+        get
+        {
+            var tags = new List<string>();
+            if (!string.IsNullOrWhiteSpace(Job.SubAgentName)) tags.Add($"🎭 {Services.StepPresets.ShortPersonalityLabel(Job.SubAgentName)}");
+            if (!string.IsNullOrWhiteSpace(Job.InstructionPath)) tags.Add($"📄 {Services.StepPresets.ShortInstructionLabel(Job.InstructionPath)}");
+            return string.Join("  ", tags);
+        }
+    }
+
+    /// <summary>工程編集ダイアログで更新された予約内容を反映する。</summary>
+    /// <param name="updated">新しい予約内容</param>
+    public void UpdateJob(ScheduledJob updated)
+    {
+        Job = updated;
+        _delayMinutes = Math.Max(0, updated.DelayMinutes);
+        _requireApproval = updated.RequireApproval;
+        Raise(nameof(Job));
+        Raise(nameof(Name));
+        Raise(nameof(StepTagText));
+        Raise(nameof(DelayMinutes));
+        Raise(nameof(RequireApproval));
+    }
 
     /// <summary>表示用の順番(1始まり)。</summary>
     public int Order
@@ -194,12 +220,16 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
     private bool _groupConfigEnabled = true;
     private string _groupCronStatus = "";
     private string _groupCronPreview = "";
+    private string _groupTopic = "";
+    private string _groupSharedBoardPath = "";
+    private string _approvalComment = "";
     private bool _isLoopCycle = true;
     private ScheduledJob? _selectedJobToAdd;
     private string _flowValidationError = "";
     private bool _isGroupActive;
     private bool _isGroupRunningOrWaiting;
     private bool _hasUnsavedChanges;
+    private bool _suppressTimelineRefresh;
 
     /// <summary>円形サイクル画面の状態を作る。</summary>
     /// <param name="schedule">自動実行の状態</param>
@@ -216,7 +246,10 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
         _openApprovalDetail = openApprovalDetail;
         ApproveCommand = new RelayCommand(ApprovePending, () => _pendingApprovalJobId is not null);
         RejectCommand = new RelayCommand(RejectPending, () => _pendingApprovalJobId is not null);
+        RetryStepCommand = new RelayCommand(() => RewindPending(0), () => _pendingApprovalJobId is not null);
+        RewindPrevStepCommand = new RelayCommand(() => RewindPending(-1), () => _pendingApprovalJobId is not null && _schedule.CanRewindPrevious(_pendingApprovalJobId));
         OpenApprovalRoomCommand = new RelayCommand(OpenApprovalRoom, CanOpenApprovalRoom);
+        CreateOrOpenSharedBoardCommand = new RelayCommand(CreateOrOpenSharedBoard, () => CanConfigureGroup && CanEditFlow);
         ToggleGroupCommand = new RelayCommand(ToggleSelectedGroup, () => Nodes.Count > 0);
         RunSelectedCommand = new RelayCommand(RunSelected, () => _selectedNode is not null && !_schedule.Items.FirstOrDefault(i => i.Job.Id == _selectedNode.JobId)?.IsRunning == true);
         RunGroupCommand = new RelayCommand(RunGroupNow, CanRunGroupNow);
@@ -421,9 +454,42 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
         private set => Set(ref _groupCronPreview, value);
     }
 
+    /// <summary>このグループ(輪)の共通お題・ゴール(全工程の先頭に注入)。</summary>
+    public string GroupTopic
+    {
+        get => _groupTopic;
+        set
+        {
+            if (Set(ref _groupTopic, value)) SetUnsavedChanges(true);
+        }
+    }
+
+    /// <summary>グループ共有ボード(.md)のファイルパス。</summary>
+    public string GroupSharedBoardPath
+    {
+        get => _groupSharedBoardPath;
+        set
+        {
+            if (Set(ref _groupSharedBoardPath, value)) SetUnsavedChanges(true);
+        }
+    }
+
+    /// <summary>HITL 承認・差し戻し時に添えるコメント(任意)。</summary>
+    public string ApprovalComment
+    {
+        get => _approvalComment;
+        set => Set(ref _approvalComment, value);
+    }
+
+    /// <summary>現在選択中グループの直近の差し戻し情報(なければnull)。</summary>
+    public ScheduleViewModel.GroupRewindInfo? LastRewind => _schedule.GetLastRewind(_selectedGroup);
+
     public ICommand ApproveCommand { get; }
     public ICommand RejectCommand { get; }
+    public ICommand RetryStepCommand { get; }
+    public ICommand RewindPrevStepCommand { get; }
     public ICommand OpenApprovalRoomCommand { get; }
+    public ICommand CreateOrOpenSharedBoardCommand { get; }
     public ICommand ToggleGroupCommand { get; }
     public ICommand RunSelectedCommand { get; }
     public ICommand RunGroupCommand { get; }
@@ -447,6 +513,11 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
 
     private void OnTimelineChanged()
     {
+        if (_suppressTimelineRefresh)
+        {
+            RefreshTabsOnly();
+            return;
+        }
         // 停止中で未保存の編集があるときは、他グループの自動実行で入力内容が消えないようタブ件数のみ更新する
         if (!IsGroupActive && _hasUnsavedChanges)
         {
@@ -615,6 +686,39 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
         OnFlowDraftChanged();
     }
 
+    /// <summary>現在のグループ向けに工程エディタを生成する。</summary>
+    /// <param name="job">編集対象の工程(新規作成ならnull)</param>
+    public StepEditViewModel CreateStepEditor(ScheduledJob? job) =>
+        _schedule.CreateStepEditor(job, _selectedGroup);
+
+    /// <summary>工程編集ダイアログで新規作成した工程を保存し、現在のグループ末尾に追加する。</summary>
+    /// <param name="newJob">新規作成した工程</param>
+    public void AddNewStep(ScheduledJob newJob)
+    {
+        if (!CanEditFlow) return;
+        _suppressTimelineRefresh = true;
+        try { _schedule.AddOrUpdate(newJob); }
+        finally { _suppressTimelineRefresh = false; }
+        FlowSteps.Add(new GroupFlowStepViewModel(newJob, FlowSteps.Count + 1, OnFlowDraftChanged));
+        RefreshAvailableJobs();
+        OnFlowDraftChanged();
+    }
+
+    /// <summary>工程編集ダイアログで更新した工程を保存し、表示中の工程へ反映する。</summary>
+    /// <param name="step">編集した工程行</param>
+    /// <param name="updatedJob">更新後の工程データ</param>
+    public void UpdateStep(GroupFlowStepViewModel step, ScheduledJob updatedJob)
+    {
+        if (!CanEditFlow) return;
+        _suppressTimelineRefresh = true;
+        try { _schedule.AddOrUpdate(updatedJob); }
+        finally { _suppressTimelineRefresh = false; }
+        foreach (var s in FlowSteps.Where(x => x.JobId == updatedJob.Id))
+            s.UpdateJob(updatedJob);
+        RefreshAvailableJobs();
+        OnFlowDraftChanged();
+    }
+
     private void LoadSelectedGroup()
     {
         var groupItems = _schedule.Items.Where(i => i.GroupDisplayName == _selectedGroup).ToList();
@@ -748,7 +852,9 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
 
         var isDraft = _draftGroups.Remove(_selectedGroup);
         SetUnsavedChanges(false);
-        _schedule.SaveGroupFlow(new ScheduleGroupConfig(_selectedGroup, "", startId, false, recipeSteps), updated);
+        var topic = string.IsNullOrWhiteSpace(_groupTopic) ? null : _groupTopic.Trim();
+        var boardPath = string.IsNullOrWhiteSpace(_groupSharedBoardPath) ? null : _groupSharedBoardPath.Trim();
+        _schedule.SaveGroupFlow(new ScheduleGroupConfig(_selectedGroup, "", startId, false, recipeSteps, topic, boardPath), updated);
     }
 
     private void RebuildPreviewNodes()
@@ -763,51 +869,68 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
             CenterTitle = string.IsNullOrEmpty(_selectedGroup) ? "グループなし" : _selectedGroup;
             CenterDetail = CanConfigureGroup ? "右からタスクを追加してください" : "上の「＋」から\nグループを作ってください";
             UpdateApprovalUi();
+        Raise(nameof(LastRewind));
             SelectedNode = null;
             return;
         }
 
         var now = _clock();
-        var count = FlowSteps.Count;
         var itemsById = _schedule.Items.ToDictionary(i => i.Job.Id);
 
-        // 各工程＋HITLありの場合は直後に「人の確認(ユーザータスク)」スロットを並べる
-        var slots = new List<(int StepIndex, GroupFlowStepViewModel Step, bool IsUserTask)>();
-        for (var i = 0; i < count; i++)
+        // スキップ(Enabled=false)の工程は右側の工程一覧にのみ残し、左側の円形サイクル図(ループ)からは除外する
+        var enabledSteps = new List<(int StepIndex, GroupFlowStepViewModel Step)>();
+        for (var i = 0; i < FlowSteps.Count; i++)
         {
-            var step = FlowSteps[i];
-            slots.Add((i, step, false));
-            if (step.RequireApproval) slots.Add((i, step, true));
+            if (FlowSteps[i].Enabled) enabledSteps.Add((i, FlowSteps[i]));
+        }
+        if (enabledSteps.Count == 0)
+        {
+            _pendingApprovalJobId = null;
+            CenterTitle = string.IsNullOrEmpty(_selectedGroup) ? "グループなし" : _selectedGroup;
+            CenterDetail = "実行する工程がありません";
+            UpdateApprovalUi();
+        Raise(nameof(LastRewind));
+            SelectedNode = null;
+            return;
+        }
+
+        // 有効な各工程＋HITLありの場合は直後に「人の確認(ユーザータスク)」スロットを並べる
+        var slots = new List<(int StepIndex, int EnabledOrder, GroupFlowStepViewModel Step, bool IsUserTask)>();
+        for (var eIdx = 0; eIdx < enabledSteps.Count; eIdx++)
+        {
+            var (stepIndex, step) = enabledSteps[eIdx];
+            slots.Add((stepIndex, eIdx + 1, step, false));
+            if (step.RequireApproval) slots.Add((stepIndex, eIdx + 1, step, true));
         }
 
         var total = slots.Count;
         for (var slotIdx = 0; slotIdx < total; slotIdx++)
         {
-            var (i, step, isUserTask) = slots[slotIdx];
+            var (i, enabledOrder, step, isUserTask) = slots[slotIdx];
             var angleDeg = -90.0 + 360.0 * slotIdx / total;
             var angleRad = angleDeg * Math.PI / 180.0;
             var x = Center + Radius * Math.Cos(angleRad);
             var y = Center + Radius * Math.Sin(angleRad);
             var item = itemsById.TryGetValue(step.JobId, out var it) ? it : null;
-            string? nextId = i + 1 < count ? FlowSteps[i + 1].JobId : (_isLoopCycle ? FlowSteps[0].JobId : null);
+            string? nextId = enabledOrder < enabledSteps.Count
+                ? enabledSteps[enabledOrder].Step.JobId
+                : (_isLoopCycle ? enabledSteps[0].Step.JobId : null);
 
             if (isUserTask)
             {
                 var waiting = item?.IsWaitingApproval == true;
                 var groupEnabled = _schedule.IsGroupEnabled(_selectedGroup);
-                var userStatus = !step.Enabled ? CycleNodeStatus.Disabled
-                    : waiting ? CycleNodeStatus.WaitingApproval
+                var userStatus = waiting ? CycleNodeStatus.WaitingApproval
                     : !groupEnabled ? CycleNodeStatus.Disabled
                     : CycleNodeStatus.Scheduled;
-                var userStatusText = !step.Enabled ? "⏭ スキップ"
-                    : waiting ? "⏸ 確認待ち(HITL)" : "⏸ 人の確認ポイント";
+                var userStatusText = waiting ? "⏸ 確認待ち(HITL)" : "⏸ 人の確認ポイント";
                 var userHint = nextId is null ? "確認後 終了" : $"承認後 {step.DelayMinutes}分";
                 Nodes.Add(new CycleNodeViewModel
                 {
                     JobId = step.JobId,
                     Name = "人の確認",
                     GroupName = _selectedGroup,
-                    Order = i + 1,
+                    Order = enabledOrder,
                     AngleDeg = angleDeg,
                     X = x,
                     Y = y,
@@ -822,10 +945,8 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
             }
             else
             {
-                var (status, text) = !step.Enabled
-                    ? (CycleNodeStatus.Disabled, "⏭ スキップ")
-                    : item is not null ? ResolveStatus(item, now) : (CycleNodeStatus.Scheduled, "");
-                if (step.Enabled && item?.IsWaitingApproval == true)
+                var (status, text) = item is not null ? ResolveStatus(item, now) : (CycleNodeStatus.Scheduled, "");
+                if (item?.IsWaitingApproval == true)
                 {
                     // HITL確認待ちは直後の「人の確認」ノードで強調表示するため、タスク側は完了表示にする
                     status = CycleNodeStatus.Completed;
@@ -839,7 +960,7 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
                     JobId = step.JobId,
                     Name = step.Name,
                     GroupName = _selectedGroup,
-                    Order = i + 1,
+                    Order = enabledOrder,
                     AngleDeg = angleDeg,
                     X = x,
                     Y = y,
@@ -900,10 +1021,12 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
             CenterTitle = "⏸ 確認待ち (HITL)";
             CenterDetail = $"「{taskName}」が完了しました。\n確認して次へ進めますか？";
             UpdateApprovalUi();
+        Raise(nameof(LastRewind));
             return;
         }
         _pendingApprovalJobId = null;
         UpdateApprovalUi();
+        Raise(nameof(LastRewind));
 
         var running = Nodes.FirstOrDefault(n => n.Status == CycleNodeStatus.Running);
         if (running is not null)
@@ -936,12 +1059,17 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
             _groupConfigEnabled = false;
             _groupCronStatus = "";
             _groupCronPreview = "";
+            _groupTopic = "";
+            _groupSharedBoardPath = "";
             Raise(nameof(GroupCron));
             Raise(nameof(GroupStartJobId));
             Raise(nameof(GroupConfigEnabled));
             Raise(nameof(GroupCronStatus));
             Raise(nameof(GroupCronPreview));
+            Raise(nameof(GroupTopic));
+            Raise(nameof(GroupSharedBoardPath));
             ((RelayCommand)SaveGroupConfigCommand).RaiseCanExecuteChanged();
+            ((RelayCommand)CreateOrOpenSharedBoardCommand).RaiseCanExecuteChanged();
             return;
         }
         var cfg = _schedule.GetGroupConfig(_selectedGroup);
@@ -950,11 +1078,16 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
         _groupStartJobId = string.IsNullOrWhiteSpace(cfg.StartJobId) ? "" : cfg.StartJobId;
         if (StartStepOptions.All(o => o.JobId != _groupStartJobId)) _groupStartJobId = "";
         _groupConfigEnabled = cfg.Enabled;
+        _groupTopic = cfg.Topic ?? "";
+        _groupSharedBoardPath = cfg.SharedBoardPath ?? "";
         Raise(nameof(GroupCron));
         Raise(nameof(GroupStartJobId));
         Raise(nameof(GroupConfigEnabled));
+        Raise(nameof(GroupTopic));
+        Raise(nameof(GroupSharedBoardPath));
         ValidateGroupCron();
         ((RelayCommand)SaveGroupConfigCommand).RaiseCanExecuteChanged();
+        ((RelayCommand)CreateOrOpenSharedBoardCommand).RaiseCanExecuteChanged();
     }
 
     private void ValidateGroupCron()
@@ -989,6 +1122,8 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
         Raise(nameof(HasPendingApproval));
         ((RelayCommand)ApproveCommand).RaiseCanExecuteChanged();
         ((RelayCommand)RejectCommand).RaiseCanExecuteChanged();
+        ((RelayCommand)RetryStepCommand).RaiseCanExecuteChanged();
+        ((RelayCommand)RewindPrevStepCommand).RaiseCanExecuteChanged();
         ((RelayCommand)OpenApprovalRoomCommand).RaiseCanExecuteChanged();
     }
 
@@ -1025,12 +1160,43 @@ public sealed class ScheduleCycleViewModel : ViewModelBase
     private void ApprovePending()
     {
         if (_pendingApprovalJobId is null) return;
-        _schedule.ApproveJob(_pendingApprovalJobId);
+        var comment = _approvalComment;
+        _approvalComment = "";
+        Raise(nameof(ApprovalComment));
+        _schedule.ApproveJob(_pendingApprovalJobId, comment);
+    }
+
+    private void RewindPending(int stepOffset)
+    {
+        if (_pendingApprovalJobId is null) return;
+        var reason = _approvalComment;
+        _approvalComment = "";
+        Raise(nameof(ApprovalComment));
+        _schedule.RewindJob(_pendingApprovalJobId, stepOffset, reason);
+    }
+
+    private void CreateOrOpenSharedBoard()
+    {
+        if (!CanConfigureGroup) return;
+        var path = _schedule.EnsureSharedBoardFile(_selectedGroup, _groupSharedBoardPath, _groupTopic);
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!string.Equals(_groupSharedBoardPath?.Trim(), path, StringComparison.Ordinal))
+            GroupSharedBoardPath = path;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _schedule.ReportError($"共有ボードを開けませんでした: {ex.Message}");
+        }
     }
 
     private void RejectPending()
     {
         if (_pendingApprovalJobId is null) return;
+        _approvalComment = "";
+        Raise(nameof(ApprovalComment));
         _schedule.RejectApproval(_pendingApprovalJobId);
     }
 

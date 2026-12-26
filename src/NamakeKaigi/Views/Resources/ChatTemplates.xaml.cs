@@ -25,6 +25,17 @@ public partial class ChatTemplates : ResourceDictionary
         if (sender is FrameworkElement { DataContext: MessageViewModel msg }) vm.SpeakMessage(msg);
     }
 
+    /// <summary>吹き出しの「📺」が押されたとき。ファイルを作らずに、この発言をナマケモニターへ映す。</summary>
+    private void OnProjectToMonitor(object sender, RoutedEventArgs e)
+    {
+        if (sender is DependencyObject element &&
+            Window.GetWindow(element) is MainWindow mainWindow &&
+            sender is FrameworkElement { DataContext: MessageViewModel msg })
+        {
+            _ = mainWindow.ProjectMessageToMonitorAsync(msg);
+        }
+    }
+
     /// <summary>吹き出しの「🔍 〇〇に聞く」が押されたとき。そのAIに、この返答についての意見を聞く。</summary>
     private void OnAskOpinion(object sender, RoutedEventArgs e)
     {

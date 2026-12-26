@@ -13,9 +13,12 @@ namespace NamakeKaigi.Models;
 /// <param name="NextJobId">この予約が成功したあとに続けて動かす次の予約の識別名(省略時は連鎖しない)</param>
 /// <param name="DelayMinutes">次の予約を動かすまでの待機分数(0ならすぐ)</param>
 /// <param name="RequireApproval">trueのとき、完了後に人の確認(HITL)を待ってから次の予約へ進む</param>
+/// <param name="SubAgentName">名簿から選んだサブエージェント名(性格。省略時はなし)</param>
+/// <param name="InstructionPath">指示書Markdownのパス(作業フォルダ相対または絶対パス。省略時はなし)</param>
 public sealed record ScheduledJob(string Id, string Name, string Cron, string Agent, string Level, string Prompt,
     bool Enabled = true, string? Model = null,
-    string? Group = null, string? NextJobId = null, int DelayMinutes = 0, bool RequireApproval = false);
+    string? Group = null, string? NextJobId = null, int DelayMinutes = 0, bool RequireApproval = false,
+    string? SubAgentName = null, string? InstructionPath = null);
 
 /// <summary>グループ(輪)の中の1工程(同じタスクを複数回入れることもできる)。</summary>
 /// <param name="JobId">動かす予約(タスク部品)の識別名</param>
@@ -24,14 +27,16 @@ public sealed record ScheduledJob(string Id, string Name, string Cron, string Ag
 /// <param name="Enabled">この工程を実行対象にするならtrue(falseなら今回スキップ)</param>
 public sealed record ScheduleGroupStep(string JobId, int DelayMinutes = 0, bool RequireApproval = false, bool Enabled = true);
 
-/// <summary>グループ単位の自動実行設定(開始時刻・開始タスク・ON/OFF・工程の輪のレシピ)。</summary>
+/// <summary>グループ単位の自動実行設定(開始時刻・開始タスク・ON/OFF・工程の輪のレシピ・共通お題・共有ボード)。</summary>
 /// <param name="Name">グループ名</param>
 /// <param name="Cron">グループを開始するcron式(空なら手動スタートのみ)</param>
 /// <param name="StartJobId">開始時に最初に動かす予約の識別名</param>
 /// <param name="Enabled">このグループの自動開始が有効ならtrue</param>
 /// <param name="Steps">輪を構成する工程の並び順(省略時は各予約の Group / NextJobId から補完)</param>
+/// <param name="Topic">このグループ(輪)で取り組む今回のお題・ゴール(全工程のプロンプト先頭に注入)</param>
+/// <param name="SharedBoardPath">グループ全員が参照・更新する共有ボード(.md)のファイルパス</param>
 public sealed record ScheduleGroupConfig(string Name, string Cron, string? StartJobId, bool Enabled = true,
-    IReadOnlyList<ScheduleGroupStep>? Steps = null);
+    IReadOnlyList<ScheduleGroupStep>? Steps = null, string? Topic = null, string? SharedBoardPath = null);
 
 /// <summary>予約の保存ファイル(schedule.json)の中身。</summary>
 /// <param name="Jobs">予約の一覧</param>
